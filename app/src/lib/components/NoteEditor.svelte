@@ -22,11 +22,13 @@
     toDatetimeLocalValue
   } from '$lib/utils/reminders';
   import { openExternalUrl } from '$lib/tauri/panel';
+  import { MAX_FONT_SIZE, MIN_FONT_SIZE } from '$lib/storage/prefs';
 
   interface Props {
     note: Note;
     mode: EditorViewMode;
     canSplit: boolean;
+    fontSize: number;
     availableTags: string[];
     saveStatus: 'saved' | 'saving';
     syncBadge: string;
@@ -45,6 +47,7 @@
     onUpdateAttachments: (attachments: NoteAttachment[]) => void;
     onUpdateReminder: (reminderAt: number | null) => void;
     onModeChange: (mode: EditorViewMode) => void;
+    onChangeFontSize: (next: number) => void;
     onTogglePin: () => void;
     onDelete: () => void;
     onRestore: () => void;
@@ -55,6 +58,7 @@
     note,
     mode,
     canSplit,
+    fontSize,
     availableTags,
     saveStatus,
     syncBadge,
@@ -70,6 +74,7 @@
     onUpdateAttachments,
     onUpdateReminder,
     onModeChange,
+    onChangeFontSize,
     onTogglePin,
     onDelete,
     onRestore,
@@ -524,6 +529,122 @@
   {/if}
 
   <div class="editor-head">
+    <div class="note-action-bar">
+      <div class="head-actions">
+        {#if !note.deleted}
+          <button
+            type="button"
+            class="head-btn"
+            disabled={attachBusy}
+            onclick={() => fileInputEl?.click()}
+            title="Priložiť fotku alebo súbor (funguje aj Ctrl+V / potiahnutie)"
+            aria-label="Priložiť prílohu"
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="head-btn palette-btn"
+            class:has-color={Boolean(activeHexColor)}
+            onclick={() => colorInputEl?.click()}
+            title="Vybrať vlastnú farbu pozadia poznámky"
+            aria-label="Farba poznámky"
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="13.5" cy="6.5" r="0.9" fill="currentColor" />
+              <circle cx="17.5" cy="10.5" r="0.9" fill="currentColor" />
+              <circle cx="8.5" cy="7.5" r="0.9" fill="currentColor" />
+              <circle cx="6.5" cy="12.5" r="0.9" fill="currentColor" />
+              <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z" />
+            </svg>
+          </button>
+          {#if activeHexColor}
+            <button
+              type="button"
+              class="head-btn reset-color-btn"
+              onclick={() => onUpdateColor('default')}
+              title="Zrušiť farbu pozadia"
+              aria-label="Zrušiť farbu"
+            >
+              ↺
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="head-btn bell-btn"
+            class:has-reminder={Boolean(note.reminder_at)}
+            class:ringing={isRinging}
+            onclick={toggleReminderPicker}
+            title={note.reminder_at
+              ? `Pripomienka: ${formatReminderTime(note.reminder_at)}`
+              : 'Nastaviť pripomienku (dátum a čas)'}
+            aria-label="Pripomienka"
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" fill={note.reminder_at ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+              <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="head-btn"
+            onclick={handlePrintNote}
+            title="Vytlačiť poznámku (Ctrl+P)"
+            aria-label="Vytlačiť poznámku"
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 6 2 18 2 18 9" />
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+              <rect x="6" y="14" width="12" height="8" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="head-btn"
+            class:pinned={note.pinned}
+            onclick={onTogglePin}
+            title={note.pinned ? 'Odopnúť poznámku' : 'Pripnúť navrch'}
+            aria-label={note.pinned ? 'Odopnúť poznámku' : 'Pripnúť navrch'}
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" fill={note.pinned ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+            </svg>
+          </button>
+          <button type="button" class="head-btn danger" onclick={onDelete} title="Presunúť do koša" aria-label="Presunúť do koša">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+            </svg>
+          </button>
+        {/if}
+      </div>
+
+      <div class="font-size-bar" title="Veľkosť písma v poznámke">
+        <button
+          type="button"
+          class="fs-btn"
+          disabled={fontSize <= MIN_FONT_SIZE}
+          onclick={() => onChangeFontSize(fontSize - 1)}
+          title="Zmenšiť písmo"
+          aria-label="Zmenšiť písmo"
+        >
+          A−
+        </button>
+        <span class="fs-val">{fontSize}</span>
+        <button
+          type="button"
+          class="fs-btn"
+          disabled={fontSize >= MAX_FONT_SIZE}
+          onclick={() => onChangeFontSize(fontSize + 1)}
+          title="Zväčšiť písmo"
+          aria-label="Zväčšiť písmo"
+        >
+          A+
+        </button>
+      </div>
+    </div>
+
     <input
       type="text"
       class="title-input"
@@ -532,87 +653,6 @@
       disabled={note.deleted}
       oninput={(e) => onUpdateTitle(e.currentTarget.value)}
     />
-
-    <div class="head-actions">
-      {#if !note.deleted}
-        <button
-          type="button"
-          class="head-btn"
-          disabled={attachBusy}
-          onclick={() => fileInputEl?.click()}
-          title="Priložiť fotku alebo súbor (funguje aj Ctrl+V / potiahnutie)"
-        >
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-          </svg>
-        </button>
-        <button
-          type="button"
-          class="head-btn palette-btn"
-          class:has-color={Boolean(activeHexColor)}
-          onclick={() => colorInputEl?.click()}
-          title="Vybrať vlastnú farbu pozadia poznámky"
-        >
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="13.5" cy="6.5" r="0.8" fill="currentColor" />
-            <circle cx="17.5" cy="10.5" r="0.8" fill="currentColor" />
-            <circle cx="8.5" cy="7.5" r="0.8" fill="currentColor" />
-            <circle cx="6.5" cy="12.5" r="0.8" fill="currentColor" />
-            <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z" />
-          </svg>
-        </button>
-        {#if activeHexColor}
-          <button
-            type="button"
-            class="head-btn reset-color-btn"
-            onclick={() => onUpdateColor('default')}
-            title="Zrušiť farbu pozadia"
-          >
-            ↺
-          </button>
-        {/if}
-        <button
-          type="button"
-          class="head-btn bell-btn"
-          class:has-reminder={Boolean(note.reminder_at)}
-          class:ringing={isRinging}
-          onclick={toggleReminderPicker}
-          title={note.reminder_at
-            ? `Pripomienka: ${formatReminderTime(note.reminder_at)}`
-            : 'Nastaviť pripomienku (dátum a čas)'}
-        >
-          <svg viewBox="0 0 24 24" width="15" height="15" fill={note.reminder_at ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-            <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-          </svg>
-        </button>
-        <button
-          type="button"
-          class="head-btn"
-          onclick={handlePrintNote}
-          title="Vytlačiť poznámku (Ctrl+P)"
-        >
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="6 9 6 2 18 2 18 9" />
-            <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
-            <rect x="6" y="14" width="12" height="8" />
-          </svg>
-        </button>
-        <button
-          class="head-btn"
-          class:pinned={note.pinned}
-          onclick={onTogglePin}
-          title={note.pinned ? 'Odopnúť poznámku' : 'Pripnúť navrch'}
-        >
-          ★
-        </button>
-        <button class="head-btn danger" onclick={onDelete} title="Presunúť do koša">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-          </svg>
-        </button>
-      {/if}
-    </div>
   </div>
 
   {#if showReminderPicker && !note.deleted}
@@ -1333,8 +1373,15 @@
     color: var(--note-muted);
   }
 
-  .editor-pane.has-tint .head-btn {
-    color: var(--note-secondary);
+  .editor-pane.has-tint .head-btn,
+  .editor-pane.has-tint .fs-btn,
+  .editor-pane.has-tint .fs-val {
+    color: var(--note-fg);
+  }
+
+  .editor-pane.has-tint .font-size-bar {
+    background: rgba(0, 0, 0, 0.08);
+    border-color: rgba(0, 0, 0, 0.14);
   }
 
   .palette-btn.has-color {
@@ -1505,22 +1552,32 @@
 
   .editor-head {
     display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 10px 10px 4px 14px;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 12px 6px;
     flex-shrink: 0;
   }
 
+  .note-action-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border);
+  }
+
   .title-input {
-    flex: 1;
+    width: 100%;
     min-width: 0;
     border: none;
     background: transparent;
-    font-size: 17px;
-    font-weight: 650;
-    letter-spacing: -0.01em;
+    font-size: calc(var(--note-font-size, 16px) + 4px);
+    font-weight: 700;
+    letter-spacing: -0.015em;
     color: var(--text-primary);
-    padding: 2px 0;
+    padding: 2px 2px;
     user-select: text;
   }
 
@@ -1536,19 +1593,20 @@
   .head-actions {
     display: flex;
     align-items: center;
-    gap: 2px;
-    flex-shrink: 0;
+    gap: 4px;
+    flex-wrap: wrap;
   }
 
   .head-btn {
-    width: 28px;
-    height: 28px;
+    width: 34px;
+    height: 34px;
     border-radius: var(--radius-sm);
-    color: var(--text-muted);
+    color: var(--text-primary);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 14px;
+    font-size: 17px;
+    transition: background-color 0.14s ease, color 0.14s ease;
   }
 
   .head-btn:hover {
@@ -1563,6 +1621,48 @@
   .head-btn.danger:hover {
     background: var(--danger-soft);
     color: var(--danger);
+  }
+
+  .font-size-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .fs-btn {
+    min-width: 30px;
+    height: 28px;
+    padding: 0 6px;
+    border-radius: 4px;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--text-primary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .fs-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+
+  .fs-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
+  .fs-val {
+    min-width: 22px;
+    text-align: center;
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
   }
 
   .tags-row {
@@ -1640,9 +1740,9 @@
   }
 
   .mode-tab {
-    padding: 3px 9px;
-    font-size: 12px;
-    font-weight: 550;
+    padding: 4px 11px;
+    font-size: 13px;
+    font-weight: 600;
     border-radius: 4px;
     color: var(--text-secondary);
   }
@@ -1660,17 +1760,17 @@
   .fmt-tools {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 3px;
   }
 
   .fmt-btn {
-    height: 24px;
-    min-width: 24px;
-    padding: 0 5px;
-    border-radius: 4px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--text-secondary);
+    height: 30px;
+    min-width: 30px;
+    padding: 0 7px;
+    border-radius: 5px;
+    font-size: 13.5px;
+    font-weight: 650;
+    color: var(--text-primary);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1705,9 +1805,9 @@
     padding: 12px 14px;
     background: var(--bg-surface);
     color: var(--text-primary);
-    font-family: var(--font-mono);
-    font-size: 13.5px;
-    line-height: 1.65;
+    font-family: var(--font-sans);
+    font-size: var(--note-font-size, 16px);
+    line-height: 1.62;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     word-break: break-word;

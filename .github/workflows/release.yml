@@ -118,9 +118,15 @@ jobs:
         working-directory: app
         run: npm run tauri -- android init --ci --skip-targets-install
 
-      - name: Generate Android launcher icons from yellow notebook icon
+      - name: Generate Android launcher icons from yellow icon
         working-directory: app
-        run: npm run tauri -- icon app-icon.png
+        run: |
+          npm run tauri -- icon app-icon.png
+          for f in src-tauri/icons/android/values/ic_launcher_background.xml src-tauri/gen/android/app/src/main/res/values/ic_launcher_background.xml; do
+            if [ -f "$f" ]; then
+              sed -i 's/#FFFFFF/#FCD605/gi' "$f"
+            fi
+          done
 
       - name: Build Android APK (arm64)
         working-directory: app

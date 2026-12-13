@@ -2,13 +2,23 @@ import type { AppPrefs } from '$lib/types';
 
 const PREFS_KEY = 'cami_notes_prefs_v2';
 
+export const MIN_FONT_SIZE = 13;
+export const MAX_FONT_SIZE = 24;
+export const DEFAULT_FONT_SIZE = 16;
+
 const DEFAULT_PREFS: AppPrefs = {
   theme: 'system',
   edge: 'right',
   alwaysOnTop: false,
   editorMode: 'write',
-  lastSelectedNoteId: null
+  lastSelectedNoteId: null,
+  fontSize: DEFAULT_FONT_SIZE
 };
+
+export function clampFontSize(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_FONT_SIZE;
+  return Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Math.round(value)));
+}
 
 export function loadPrefs(): AppPrefs {
   try {
@@ -30,7 +40,8 @@ export function loadPrefs(): AppPrefs {
         : DEFAULT_PREFS.editorMode,
       lastSelectedNoteId: typeof parsed.lastSelectedNoteId === 'string'
         ? parsed.lastSelectedNoteId
-        : null
+        : null,
+      fontSize: clampFontSize(parsed.fontSize)
     };
   } catch {
     return { ...DEFAULT_PREFS };

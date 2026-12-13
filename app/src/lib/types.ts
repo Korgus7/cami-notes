@@ -100,4 +100,5 @@ export interface AppPrefs {
   alwaysOnTop: boolean;
   editorMode: EditorViewMode;
   lastSelectedNoteId: string | null;
+  fontSize: number;
 }

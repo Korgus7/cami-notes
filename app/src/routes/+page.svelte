@@ -21,7 +21,7 @@
     removeNotePermanently,
     seedWelcomeNoteIfEmpty
   } from '$lib/storage/notesDb';
-  import { loadPrefs, savePrefs } from '$lib/storage/prefs';
+  import { clampFontSize, loadPrefs, savePrefs } from '$lib/storage/prefs';
   import { clearVaultMeta, loadVaultMeta, saveVaultMeta } from '$lib/storage/vaultMeta';
   import {
     createVaultVerifier,
@@ -232,6 +232,10 @@
 
   $effect(() => {
     document.documentElement.dataset.theme = resolvedTheme;
+  });
+
+  $effect(() => {
+    document.documentElement.style.setProperty('--note-font-size', `${prefs.fontSize}px`);
   });
 
   $effect(() => {
@@ -944,6 +948,10 @@
     prefs = { ...prefs, theme: next };
   }
 
+  function handleChangeFontSize(next: number) {
+    prefs = { ...prefs, fontSize: clampFontSize(next) };
+  }
+
   async function handleToggleEdge() {
     const nextEdge: DockEdge = panelState.edge === 'right' ? 'left' : 'right';
     prefs = { ...prefs, edge: nextEdge };
@@ -1323,6 +1331,7 @@
     alwaysOnTop={panelState.alwaysOnTop}
     theme={prefs.theme}
     {resolvedTheme}
+    fontSize={prefs.fontSize}
     noteCount={activeNotes.length}
     vaultMode={vaultMeta.mode}
     {syncStatus}
@@ -1339,6 +1348,7 @@
     onSyncNow={() => void triggerSync({ forceFullPull: true, silent: false })}
     onLock={() => void handleLockVault()}
     onToggleTheme={handleToggleTheme}
+    onChangeFontSize={handleChangeFontSize}
     onToggleEdge={handleToggleEdge}
     onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
     onCollapse={() => void handleCollapseToTabs()}
@@ -1494,6 +1504,7 @@
               note={selectedNote}
               mode={prefs.editorMode}
               canSplit={canSplitEditor}
+              fontSize={prefs.fontSize}
               availableTags={allTagNames}
               {saveStatus}
               syncBadge={editorSyncBadge}
@@ -1516,6 +1527,7 @@
                 updateSelectedNote({ reminder_at }, true);
               }}
               onModeChange={handleModeChange}
+              onChangeFontSize={handleChangeFontSize}
               onTogglePin={() => void handleTogglePin(selectedNote.id)}
               onDelete={() => void handleSoftDelete(selectedNote.id)}
               onRestore={() => void handleRestoreNote(selectedNote.id)}

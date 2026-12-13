@@ -1,6 +1,7 @@
 :root {
   --font-sans: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: 'Cascadia Code', 'JetBrains Mono', Consolas, ui-monospace, monospace;
+  --note-font-size: 16px;
 
   --bg-app: #f7f8fa;
   --bg-surface: #ffffff;
@@ -173,12 +174,12 @@ button {
   }
 
   .topbar {
-    min-height: 52px !important;
+    min-height: 54px !important;
   }
 
   .topbar .icon-btn {
-    min-width: 38px !important;
-    height: 38px !important;
+    min-width: 42px !important;
+    height: 42px !important;
   }
 
   .search-input,
@@ -194,22 +195,24 @@ button {
   .fmt-btn,
   .ai-chip,
   .scope-pill {
-    min-height: 34px;
-    padding-left: 10px !important;
-    padding-right: 10px !important;
+    min-height: 36px;
+    padding-left: 11px !important;
+    padding-right: 11px !important;
   }
 
   .note-card {
     padding: 13px 13px !important;
   }
 
-  .note-item .card-actions {
-    opacity: 0.9 !important;
+  .mini-action {
+    width: 34px !important;
+    height: 34px !important;
+    font-size: 16px !important;
   }
 
-  .mini-action {
-    width: 30px !important;
-    height: 30px !important;
+  .head-btn {
+    width: 40px !important;
+    height: 40px !important;
   }
 }
 
@@ -243,7 +246,7 @@ textarea:focus-visible {
 .markdown-body {
   user-select: text;
   color: var(--text-primary);
-  font-size: 14px;
+  font-size: var(--note-font-size, 16px);
   line-height: 1.65;
   overflow-wrap: anywhere;
   word-break: break-word;

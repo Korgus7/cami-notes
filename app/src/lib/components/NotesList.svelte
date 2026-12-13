@@ -182,7 +182,64 @@
                   {/if}
                   {note.title.trim() || 'Bez názvu'}
                 </span>
-                <span class="note-time">{formatRelativeTime(note.updated_at)}</span>
+
+                <div class="note-header-right">
+                  <span class="note-time">{formatRelativeTime(note.updated_at)}</span>
+                  <div class="card-actions">
+                    {#if !note.deleted}
+                      <button
+                        type="button"
+                        class="mini-action"
+                        class:pinned={note.pinned}
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          onTogglePin(note.id);
+                        }}
+                        title={note.pinned ? 'Odopnúť' : 'Pripnúť navrch'}
+                        aria-label={note.pinned ? 'Odopnúť' : 'Pripnúť navrch'}
+                      >
+                        ★
+                      </button>
+                      <button
+                        type="button"
+                        class="mini-action danger"
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          onDeleteNote(note.id);
+                        }}
+                        title="Presunúť do koša"
+                        aria-label="Presunúť do koša"
+                      >
+                        ✕
+                      </button>
+                    {:else}
+                      <button
+                        type="button"
+                        class="mini-action"
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          onRestoreNote(note.id);
+                        }}
+                        title="Obnoviť poznámku"
+                        aria-label="Obnoviť poznámku"
+                      >
+                        ↺
+                      </button>
+                      <button
+                        type="button"
+                        class="mini-action danger"
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          onPermanentDelete(note.id);
+                        }}
+                        title="Odstrániť natrvalo"
+                        aria-label="Odstrániť natrvalo"
+                      >
+                        ✕
+                      </button>
+                    {/if}
+                  </div>
+                </div>
               </div>
 
               {#if snippet}
@@ -217,53 +274,6 @@
                     </button>
                   {/each}
                 </div>
-              {/if}
-            </div>
-
-            <div class="card-actions">
-              {#if !note.deleted}
-                <button
-                  class="mini-action"
-                  class:pinned={note.pinned}
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    onTogglePin(note.id);
-                  }}
-                  title={note.pinned ? 'Odopnúť' : 'Pripnúť navrch'}
-                >
-                  ★
-                </button>
-                <button
-                  class="mini-action danger"
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    onDeleteNote(note.id);
-                  }}
-                  title="Presunúť do koša"
-                >
-                  ✕
-                </button>
-              {:else}
-                <button
-                  class="mini-action"
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    onRestoreNote(note.id);
-                  }}
-                  title="Obnoviť poznámku"
-                >
-                  ↺
-                </button>
-                <button
-                  class="mini-action danger"
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    onPermanentDelete(note.id);
-                  }}
-                  title="Odstrániť natrvalo"
-                >
-                  ✕
-                </button>
               {/if}
             </div>
           </li>
@@ -459,6 +469,15 @@
     color: var(--note-muted);
   }
 
+  .note-item.has-tint .mini-action {
+    color: var(--note-fg);
+    background: rgba(0, 0, 0, 0.08);
+  }
+
+  .note-item.has-tint .mini-action:hover {
+    background: rgba(0, 0, 0, 0.16);
+  }
+
   .note-item:hover {
     border-color: var(--border-strong);
     box-shadow: var(--shadow-sm);
@@ -508,29 +527,37 @@
 
   .note-header {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: 8px;
-    margin-bottom: 3px;
+    margin-bottom: 4px;
+  }
+
+  .note-header-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
   }
 
   .note-title {
-    font-size: 13.5px;
-    font-weight: 600;
+    font-size: var(--note-font-size, 15px);
+    font-weight: 650;
     color: var(--text-primary);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    min-width: 0;
   }
 
   .pin-mark {
     color: var(--pin);
     margin-right: 3px;
-    font-size: 12px;
+    font-size: 0.9em;
   }
 
   .note-time {
-    font-size: 11px;
+    font-size: 11.5px;
     color: var(--text-muted);
     white-space: nowrap;
     flex-shrink: 0;
@@ -538,8 +565,8 @@
 
   .note-snippet {
     margin: 0;
-    font-size: 12.5px;
-    line-height: 1.42;
+    font-size: calc(var(--note-font-size, 16px) - 2px);
+    line-height: 1.45;
     color: var(--text-secondary);
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -574,33 +601,23 @@
   }
 
   .card-actions {
-    position: absolute;
-    top: 7px;
-    right: 7px;
-    display: flex;
-    gap: 2px;
-    opacity: 0.4;
-    background: var(--bg-surface);
-    padding: 2px;
-    border-radius: var(--radius-sm);
-    box-shadow: var(--shadow-sm);
-    transition: opacity 0.14s ease;
-  }
-
-  .note-item:hover .card-actions,
-  .note-item:focus-within .card-actions {
-    opacity: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
   }
 
   .mini-action {
-    width: 22px;
-    height: 22px;
-    border-radius: 4px;
-    font-size: 12px;
-    color: var(--text-muted);
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    font-size: 14px;
+    color: var(--text-secondary);
+    background: var(--bg-subtle);
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    transition: background-color 0.14s ease, color 0.14s ease;
   }
 
   .mini-action:hover {
