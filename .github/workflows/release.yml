@@ -83,6 +83,57 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Cache Gradle & configure Maven Central mirror (avoid HTTP 429)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ hashFiles('app/src-tauri/Cargo.lock', 'app/package-lock.json') }}
+          restore-keys: |
+            gradle-android-
+
+      - name: Configure Google Maven Central mirror for Gradle
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat << 'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          def mirror = "https://maven-central.storage-download.googleapis.com/maven2"
+
+          beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  maven { url = uri(mirror) }
+                  google()
+                  gradlePluginPortal()
+              }
+          }
+
+          allprojects {
+              buildscript {
+                  repositories {
+                      maven { url = uri(mirror) }
+                      all { repo ->
+                          if (repo instanceof MavenArtifactRepository) {
+                              def u = repo.url.toString()
+                              if (u.startsWith("https://repo.maven.apache.org/maven2") || u.startsWith("https://repo1.maven.org/maven2")) {
+                                  repo.setUrl(mirror)
+                              }
+                          }
+                      }
+                  }
+              }
+              repositories {
+                  all { repo ->
+                      if (repo instanceof MavenArtifactRepository) {
+                          def u = repo.url.toString()
+                          if (u.startsWith("https://repo.maven.apache.org/maven2") || u.startsWith("https://repo1.maven.org/maven2")) {
+                              repo.setUrl(mirror)
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+
       - name: Configure Android SDK and NDK
         run: |
           set -euo pipefail
@@ -135,7 +186,15 @@ jobs:
 
       - name: Build Android APK (arm64)
         working-directory: app
-        run: npm run tauri -- android build --apk --target aarch64 --ci
+        run: |
+          for attempt in 1 2; do
+            if npm run tauri -- android build --apk --target aarch64 --ci; then
+              exit 0
+            fi
+            echo "Android build attempt $attempt failed, retrying in 15s..."
+            sleep 15
+          done
+          exit 1
 
       - name: Sign & align Android APK
         env:

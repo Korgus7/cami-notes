@@ -19,6 +19,7 @@ pub struct UpdateCheckResult {
     pub platform: String,
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateDownloadProgress {
