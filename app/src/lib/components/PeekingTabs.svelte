@@ -1,42 +1,52 @@
 <script lang="ts">
-  import type { DockEdge } from '$lib/types';
+  import type { DockEdge, Note } from '$lib/types';
+  import { getCustomNoteStyle } from '$lib/utils/colors';
 
   interface Props {
     edge: DockEdge;
     locked: boolean;
-    topTags: string[];
+    notes: Note[];
+    ringingIds: string[];
     onOpenAll: () => void;
-    onOpenTag: (tag: string) => void;
+    onOpenNote: (id: string) => void;
     onNewNote: () => void;
   }
 
-  let { edge, locked, topTags, onOpenAll, onOpenTag, onNewNote }: Props = $props();
+  let { edge, locked, notes, ringingIds, onOpenAll, onOpenNote, onNewNote }: Props = $props();
 
-  const TAG_COLORS = ['#10b981', '#0ea5e9', '#f59e0b'];
-  const visibleTags = $derived(locked ? [] : topTags.slice(0, 3));
+  const MAX_VISIBLE_TABS = 8;
+
+  const visibleNotes = $derived(locked ? [] : notes.slice(0, MAX_VISIBLE_TABS));
 </script>
 
 <div class="rail" class:left={edge === 'left'} class:right={edge === 'right'}>
-  <button
-    type="button"
-    class="tab primary"
-    onclick={onOpenAll}
-    title={locked ? 'Odomknúť Poznámky (Alt+N)' : 'Rozbaliť všetky poznámky (Alt+N)'}
-  >
-    <span>{locked ? '🔒 Poznámky' : 'Poznámky'}</span>
-  </button>
-
-  {#each visibleTags as tag, i (tag)}
+  {#if locked || visibleNotes.length === 0}
     <button
       type="button"
-      class="tab tag-tab"
-      style="--tab-accent: {TAG_COLORS[i % TAG_COLORS.length]}"
-      onclick={() => onOpenTag(tag)}
-      title="Otvoriť #{tag}"
+      class="tab primary"
+      onclick={onOpenAll}
+      title={locked ? 'Odomknúť Poznámky (Alt+N)' : 'Otvoriť Poznámky (Alt+N)'}
     >
-      <span>#{tag}</span>
+      <span>{locked ? '🔒 Poznámky' : 'Poznámky'}</span>
     </button>
-  {/each}
+  {:else}
+    {#each visibleNotes as note (note.id)}
+      {@const customStyle = getCustomNoteStyle(note.color)}
+      {@const label = note.title.trim() || 'Bez názvu'}
+      {@const isRinging = ringingIds.includes(note.id)}
+      <button
+        type="button"
+        class="tab note-tab"
+        class:has-color={Boolean(customStyle)}
+        class:ringing={isRinging}
+        style={customStyle}
+        onclick={() => onOpenNote(note.id)}
+        title={isRinging ? `🔔 PRIPOMIENKA: ${label}` : label}
+      >
+        <span>{isRinging ? `🔔 ${label}` : note.pinned ? `★ ${label}` : label}</span>
+      </button>
+    {/each}
+  {/if}
 
   {#if !locked}
     <button
@@ -56,8 +66,8 @@
     width: 100vw;
     display: flex;
     flex-direction: column;
-    justify-content: center;
-    gap: 6px;
+    justify-content: flex-start;
+    gap: 5px;
     padding: 4px 0;
     background: transparent;
     overflow: hidden;
@@ -85,12 +95,14 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     border: 1px solid var(--border-strong);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
-    transition: width 0.14s ease, background-color 0.14s ease;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+    transition: width 0.14s ease, filter 0.14s ease;
     cursor: pointer;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-height: 104px;
+    white-space: nowrap;
+    max-height: 108px;
+    flex-shrink: 0;
   }
 
   .rail.right .tab {
@@ -105,7 +117,7 @@
 
   .tab:hover {
     width: 35px;
-    background: var(--bg-hover);
+    filter: brightness(0.96);
   }
 
   .tab.primary {
@@ -115,20 +127,40 @@
     padding: 12px 0;
   }
 
-  .tab.primary:hover {
-    background: var(--accent-hover);
+  .tab.note-tab.has-color {
+    background: var(--note-bg);
+    color: var(--note-fg);
+    border-color: var(--note-border);
   }
 
-  .rail.right .tab.tag-tab {
-    border-left: 3px solid var(--tab-accent);
+  .tab.note-tab.ringing {
+    animation: tab-blink 0.95s ease-in-out infinite;
+    width: 34px;
   }
 
-  .rail.left .tab.tag-tab {
-    border-right: 3px solid var(--tab-accent);
+  @keyframes tab-blink {
+    0%, 100% {
+      background: #ef4444;
+      color: #ffffff;
+      border-color: #b91c1c;
+    }
+    50% {
+      background: #f59e0b;
+      color: #111827;
+      border-color: #d97706;
+    }
+  }
+
+  .rail.right .tab.note-tab:not(.has-color) {
+    border-left: 3px solid var(--accent);
+  }
+
+  .rail.left .tab.note-tab:not(.has-color) {
+    border-right: 3px solid var(--accent);
   }
 
   .tab.plus-tab {
-    padding: 8px 0;
+    padding: 7px 0;
     font-size: 15px;
     font-weight: 700;
     writing-mode: horizontal-tb;

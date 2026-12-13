@@ -95,6 +95,8 @@ export function createEmptyNote(partial: Partial<Note> = {}): Note {
     tags: partial.tags ?? [],
     pinned: partial.pinned ?? false,
     color: partial.color ?? 'default',
+    attachments: partial.attachments ?? [],
+    reminder_at: partial.reminder_at ?? null,
     created_at: partial.created_at ?? now,
     updated_at: partial.updated_at ?? now,
     deleted: partial.deleted ?? false,
@@ -110,6 +112,17 @@ function sanitizeNote(note: Note): Note {
     tags: Array.from(new Set(note.tags.map(normalizeTag).filter(Boolean))),
     pinned: Boolean(note.pinned),
     color: note.color ?? 'default',
+    attachments: Array.isArray(note.attachments)
+      ? note.attachments.map((a) => ({
+          id: a.id,
+          name: a.name,
+          mimeType: a.mimeType,
+          size: a.size,
+          dataUrl: a.dataUrl,
+          created_at: a.created_at
+        }))
+      : [],
+    reminder_at: typeof note.reminder_at === 'number' ? note.reminder_at : null,
     created_at: note.created_at,
     updated_at: note.updated_at,
     deleted: Boolean(note.deleted),
@@ -342,40 +355,5 @@ export async function migratePlainNotesToEncrypted(
 }
 
 export async function seedWelcomeNoteIfEmpty(): Promise<Note[]> {
-  const existing = await getAllPlainNotes();
-  if (existing.length > 0) {
-    return existing;
-  }
-
-  const now = Date.now();
-  const welcome: Note = {
-    id: generateUuid(),
-    title: 'Vitaj v Poznámkach',
-    content: [
-      'Rýchle, bezpečné a **100 % offline** poznámky priamo pri okraji obrazovky.',
-      '',
-      '### Užitočné skratky',
-      '- `Alt + N` – zobraziť alebo skryť bočný panel odkiaľkoľvek vo Windowse',
-      '- `Ctrl + N` – vytvoriť novú poznámku',
-      '- `Ctrl + K` – rýchle vyhľadávanie v poznámkach a štítkoch',
-      '- `Ctrl + E` – prepnúť medzi editorom a náhľadom',
-      '- `Ctrl + L` – zamknúť šifrovaný trezor',
-      '',
-      '### Úlohy (klikni na ne v náhľade)',
-      '- [x] Spustiť poznámky ako bočný panel',
-      '- [ ] Zapnúť E2EE šifrovanie alebo sa prihlásiť k synchronizácii (ikona štítu v hornej lište)',
-      '- [ ] Uložiť si záložný kľúč (Recovery Key)',
-      '',
-      '> Všetky poznámky sa šifrujú výhradne v tvojom zariadení (AES-GCM 256-bit).'
-    ].join('\n'),
-    tags: ['uvod', 'tipy'],
-    pinned: true,
-    created_at: now,
-    updated_at: now,
-    deleted: false,
-    dirty: true
-  };
-
-  await savePlainNote(welcome);
-  return [welcome];
+  return getAllPlainNotes();
 }

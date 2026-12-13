@@ -18,6 +18,7 @@
   let { settings, keyStatus, onUpdateSettings, onUpdateKeyStatus }: Props = $props();
 
   let apiKeyInput = $state('');
+  let showApiKey = $state(false);
   let busy = $state(false);
   let testing = $state(false);
   let feedback = $state<{ kind: 'ok' | 'error'; text: string } | null>(null);
@@ -163,14 +164,35 @@
     </div>
 
     <div class="key-row">
-      <input
-        type="password"
-        class="text-input mono"
-        placeholder={hasCurrentKey ? 'Zadať nový kľúč na prepísanie…' : providerInfo.keyPlaceholder}
-        bind:value={apiKeyInput}
-        disabled={busy}
-        autocomplete="off"
-      />
+      <div class="key-input-wrap">
+        <input
+          type={showApiKey ? 'text' : 'password'}
+          class="text-input mono"
+          placeholder={hasCurrentKey ? 'Zadať nový kľúč na prepísanie…' : providerInfo.keyPlaceholder}
+          bind:value={apiKeyInput}
+          disabled={busy}
+          autocomplete="off"
+        />
+        <button
+          type="button"
+          class="key-eye"
+          onclick={() => (showApiKey = !showApiKey)}
+          title={showApiKey ? 'Skryť kľúč' : 'Ukázať kľúč'}
+        >
+          {#if showApiKey}
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+              <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+              <path d="m1 1 22 22" />
+            </svg>
+          {:else}
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          {/if}
+        </button>
+      </div>
       <button type="submit" class="save-btn" disabled={busy || !apiKeyInput.trim()}>
         Uložiť
       </button>
@@ -339,6 +361,36 @@
   .key-row {
     display: flex;
     gap: 6px;
+  }
+
+  .key-input-wrap {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+  }
+
+  .key-input-wrap .text-input {
+    width: 100%;
+    padding-right: 32px;
+  }
+
+  .key-eye {
+    position: absolute;
+    right: 4px;
+    width: 26px;
+    height: 26px;
+    border-radius: 5px;
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .key-eye:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
   }
 
   .text-input {

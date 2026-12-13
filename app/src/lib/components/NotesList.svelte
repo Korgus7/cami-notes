@@ -1,6 +1,8 @@
 <script lang="ts">
-  import type { Note } from '$lib/types';
+  import type { Note, SyncStatus, VaultMeta } from '$lib/types';
   import { extractPreviewSnippet, formatRelativeTime } from '$lib/utils/markdown';
+  import { getCustomNoteStyle } from '$lib/utils/colors';
+  import { formatReminderTime } from '$lib/utils/reminders';
 
   interface TagCount {
     tag: string;
@@ -16,6 +18,12 @@
     trashCount: number;
     allTags: TagCount[];
     searchInputEl?: HTMLInputElement | null;
+    vaultMode: VaultMeta['mode'];
+    username: string | null;
+    syncStatus: SyncStatus;
+    dirtyCount: number;
+    ringingIds: string[];
+    onOpenAccount: () => void;
     onSearchChange: (value: string) => void;
     onSelectTag: (tag: string | null) => void;
     onToggleTrash: (trash: boolean) => void;
@@ -36,6 +44,12 @@
     trashCount,
     allTags,
     searchInputEl = $bindable(null),
+    vaultMode,
+    username,
+    syncStatus,
+    dirtyCount,
+    ringingIds,
+    onOpenAccount,
     onSearchChange,
     onSelectTag,
     onToggleTrash,
@@ -140,8 +154,15 @@
       <ul class="note-list">
         {#each notes as note (note.id)}
           {@const snippet = extractPreviewSnippet(note.content)}
-          {@const tintClass = note.color && note.color !== 'default' ? `note-tint-${note.color}` : ''}
-          <li class="note-item {tintClass}" class:has-tint={Boolean(tintClass)} class:selected={selectedId === note.id}>
+          {@const customStyle = getCustomNoteStyle(note.color)}
+          {@const isRinging = ringingIds.includes(note.id)}
+          <li
+            class="note-item"
+            class:has-tint={Boolean(customStyle)}
+            class:ringing={isRinging}
+            class:selected={selectedId === note.id}
+            style={customStyle}
+          >
             <div
               class="note-card"
               role="button"
@@ -170,8 +191,18 @@
                 <p class="note-snippet empty">Prázdna poznámka…</p>
               {/if}
 
-              {#if note.tags.length > 0}
+              {#if note.tags.length > 0 || (note.attachments && note.attachments.length > 0) || note.reminder_at}
                 <div class="card-tags">
+                  {#if note.reminder_at && !note.deleted}
+                    <span class="mini-tag reminder-tag" class:ringing-tag={isRinging}>
+                      🔔 {formatReminderTime(note.reminder_at)}
+                    </span>
+                  {/if}
+                  {#if note.attachments && note.attachments.length > 0}
+                    <span class="mini-tag attach-tag" title="Počet príloh">
+                      📎 {note.attachments.length}
+                    </span>
+                  {/if}
                   {#each note.tags as tag (tag)}
                     <button
                       type="button"
@@ -240,6 +271,32 @@
       </ul>
     {/if}
   </div>
+
+  <button type="button" class="conn-bar" onclick={onOpenAccount} title="Klikni pre detail pripojenia a synchronizácie">
+    <span
+      class="conn-dot"
+      class:ok={vaultMode === 'synced' && syncStatus.state === 'synced' && dirtyCount === 0}
+      class:warn={vaultMode === 'none' || vaultMode === 'local' || syncStatus.state === 'offline' || syncStatus.state === 'syncing' || dirtyCount > 0}
+      class:err={vaultMode === 'synced' && syncStatus.state === 'error'}
+    ></span>
+    <span class="conn-text">
+      {#if vaultMode === 'none'}
+        Nepripojené (len lokálne) – prihlásiť sa
+      {:else if vaultMode === 'local'}
+        Lokálny E2EE trezor (bez servera)
+      {:else if syncStatus.state === 'error'}
+        @{username} · {syncStatus.message}
+      {:else if syncStatus.state === 'offline'}
+        @{username} · Offline ({dirtyCount} čaká)
+      {:else if syncStatus.state === 'syncing'}
+        @{username} · Synchronizujem…
+      {:else if dirtyCount > 0}
+        @{username} · Odosielam ({dirtyCount})…
+      {:else}
+        @{username} · Pripojené a synchronizované
+      {/if}
+    </span>
+  </button>
 </aside>
 
 <style>
@@ -387,6 +444,19 @@
   .note-item.has-tint {
     background: var(--note-bg);
     border-color: var(--note-border);
+    color: var(--note-fg);
+  }
+
+  .note-item.has-tint .note-title {
+    color: var(--note-fg);
+  }
+
+  .note-item.has-tint .note-snippet {
+    color: var(--note-secondary);
+  }
+
+  .note-item.has-tint .note-time {
+    color: var(--note-muted);
   }
 
   .note-item:hover {
@@ -403,6 +473,31 @@
     background: var(--note-bg);
     border-color: var(--accent);
     box-shadow: 0 0 0 1px var(--accent);
+  }
+
+  .note-item.ringing {
+    border-color: var(--danger) !important;
+    animation: card-blink 1.1s ease-in-out infinite;
+  }
+
+  .reminder-tag {
+    background: rgba(217, 119, 6, 0.16);
+    color: var(--pin);
+    font-weight: 600;
+  }
+
+  .reminder-tag.ringing-tag {
+    background: var(--danger);
+    color: #ffffff;
+  }
+
+  @keyframes card-blink {
+    0%, 100% {
+      box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.65);
+    }
+    50% {
+      box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.25);
+    }
   }
 
   .note-card {
@@ -484,7 +579,7 @@
     right: 7px;
     display: flex;
     gap: 2px;
-    opacity: 0;
+    opacity: 0.4;
     background: var(--bg-surface);
     padding: 2px;
     border-radius: var(--radius-sm);
@@ -551,5 +646,51 @@
 
   .empty-btn:hover {
     background: var(--accent-hover);
+  }
+
+  .conn-bar {
+    height: 28px;
+    width: 100%;
+    padding: 0 11px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-surface);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    flex-shrink: 0;
+    text-align: left;
+  }
+
+  .conn-bar:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .conn-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    flex-shrink: 0;
+    background: var(--text-muted);
+  }
+
+  .conn-dot.ok {
+    background: var(--success);
+  }
+
+  .conn-dot.warn {
+    background: var(--pin);
+  }
+
+  .conn-dot.err {
+    background: var(--danger);
+  }
+
+  .conn-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>

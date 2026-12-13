@@ -32,6 +32,26 @@ jobs:
         with:
           workspaces: app/src-tauri -> target
 
+      - name: Sync app version from git tag
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          if ($ver -match '^\d+\.\d+\.\d+') {
+            node -e "
+              const fs = require('fs');
+              for (const p of ['app/package.json', 'app/src-tauri/tauri.conf.json']) {
+                const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+                j.version = '$ver';
+                fs.writeFileSync(p, JSON.stringify(j, null, 2) + '\n');
+              }
+              let cargo = fs.readFileSync('app/src-tauri/Cargo.toml', 'utf8');
+              cargo = cargo.replace(/^version = \".*\"/m, 'version = \"$ver\"');
+              fs.writeFileSync('app/src-tauri/Cargo.toml', cargo);
+            "
+            Write-Output "Synced version to $ver"
+          }
+
       - name: Install frontend dependencies
         working-directory: app
         run: npm ci
@@ -101,6 +121,25 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: app/src-tauri -> target
+
+      - name: Sync app version from git tag
+        if: github.ref_type == 'tag'
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if echo "$VER" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+'; then
+            node -e "
+              const fs = require('fs');
+              for (const p of ['app/package.json', 'app/src-tauri/tauri.conf.json']) {
+                const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+                j.version = '$VER';
+                fs.writeFileSync(p, JSON.stringify(j, null, 2) + '\n');
+              }
+              let cargo = fs.readFileSync('app/src-tauri/Cargo.toml', 'utf8');
+              cargo = cargo.replace(/^version = \".*\"/m, 'version = \"$VER\"');
+              fs.writeFileSync('app/src-tauri/Cargo.toml', cargo);
+            "
+            echo "Synced version to $VER"
+          fi
 
       - name: Install frontend dependencies
         working-directory: app

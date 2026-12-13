@@ -56,6 +56,29 @@ export async function quitApp(): Promise<void> {
   await invoke('quit_app');
 }
 
+export async function getAutostart(): Promise<boolean> {
+  if (!runningInTauri()) return false;
+  try {
+    return await invoke<boolean>('get_autostart');
+  } catch {
+    return false;
+  }
+}
+
+export async function setAutostart(enabled: boolean): Promise<boolean> {
+  if (!runningInTauri()) return false;
+  return invoke<boolean>('set_autostart', { enabled });
+}
+
+export async function requestUserAttention(active: boolean): Promise<void> {
+  if (!runningInTauri()) return;
+  try {
+    await invoke('request_user_attention', { active });
+  } catch {
+    // ignore on unsupported platforms
+  }
+}
+
 export async function openExternalUrl(url: string): Promise<void> {
   if (runningInTauri()) {
     await openUrl(url);

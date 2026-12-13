@@ -225,6 +225,9 @@ export async function encryptNote(
     tags: note.tags,
     pinned: note.pinned,
     color: note.color && note.color !== 'default' ? note.color : undefined,
+    attachments:
+      note.attachments && note.attachments.length > 0 ? note.attachments : undefined,
+    reminder_at: typeof note.reminder_at === 'number' ? note.reminder_at : null,
     created_at: note.created_at
   };
 
@@ -263,6 +266,13 @@ export async function decryptNote(
       : [],
     pinned: Boolean(parsed.pinned),
     color: parsed.color ?? 'default',
+    attachments: Array.isArray(parsed.attachments)
+      ? parsed.attachments.filter(
+          (a): a is NonNullable<NoteCipherPayload['attachments']>[number] =>
+            Boolean(a && typeof a.id === 'string' && typeof a.dataUrl === 'string')
+        )
+      : [],
+    reminder_at: typeof parsed.reminder_at === 'number' ? parsed.reminder_at : null,
     created_at: typeof parsed.created_at === 'number' ? parsed.created_at : record.updated_at,
     updated_at: Number(record.updated_at),
     deleted: Boolean(record.deleted),

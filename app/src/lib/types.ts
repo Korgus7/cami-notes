@@ -1,15 +1,17 @@
 export type DockEdge = 'right' | 'left';
 export type ThemeMode = 'system' | 'dark' | 'light';
 export type EditorViewMode = 'write' | 'preview' | 'split';
-export type NoteColor =
-  | 'default'
-  | 'yellow'
-  | 'blue'
-  | 'green'
-  | 'pink'
-  | 'purple'
-  | 'orange'
-  | 'gray';
+/** Custom hex color (e.g. "#fef08a") or 'default' */
+export type NoteColor = string;
+
+export interface NoteAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  dataUrl: string;
+  created_at: number;
+}
 
 /**
  * Decrypted note kept in memory while the vault is unlocked.
@@ -22,6 +24,8 @@ export interface Note {
   tags: string[];
   pinned: boolean;
   color?: NoteColor;
+  attachments?: NoteAttachment[];
+  reminder_at?: number | null;
   created_at: number;
   updated_at: number;
   deleted: boolean;
@@ -50,6 +54,8 @@ export interface NoteCipherPayload {
   tags: string[];
   pinned: boolean;
   color?: NoteColor;
+  attachments?: NoteAttachment[];
+  reminder_at?: number | null;
   created_at: number;
 }
 

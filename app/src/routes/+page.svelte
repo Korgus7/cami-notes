@@ -37,13 +37,17 @@
   import { runBidirectionalSync } from '$lib/sync/syncEngine';
   import {
     dockWindow,
+    getAutostart,
     getPanelState,
     hideWindow,
     listenPanelShown,
     listenPanelState,
+    requestUserAttention,
     setAlwaysOnTop,
+    setAutostart,
     setPanelCollapsed
   } from '$lib/tauri/panel';
+  import { playReminderChime } from '$lib/utils/reminders';
   import {
     checkBiometricAvailability,
     unwrapMasterKeyWithBiometric,
@@ -103,12 +107,14 @@
   });
   let aiChatOpen = $state(false);
 
-  // Phase 4: Mobile biometric state
+  // Phase 4: Mobile biometric & desktop autostart state
   let biometricAvailable = $state(false);
   let biometricLabel = $state('Odtlačok prsta');
+  let autostartEnabled = $state(false);
 
   let saveStatus = $state<'saved' | 'saving'>('saved');
   let undoToast = $state<{ noteId: string; title: string } | null>(null);
+  let ringingNoteIds = $state<string[]>([]);
 
   let pendingSaveNote: Note | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -116,6 +122,7 @@
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let syncInFlight = false;
   let syncQueued = false;
+  const chimeMeta = new Map<string, { count: number; lastAt: number }>();
 
   const isLocked = $derived(vaultMeta.mode !== 'none' && masterKey === null);
   const aiActive = $derived(aiSettings.enabled && aiKeyStatus[aiSettings.provider]);
@@ -131,6 +138,11 @@
   );
 
   const activeNotes = $derived(notes.filter((n) => !n.deleted));
+  const sortedActiveNotes = $derived(
+    [...activeNotes].sort((a, b) =>
+      a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : b.updated_at - a.updated_at
+    )
+  );
   const trashedNotes = $derived(notes.filter((n) => n.deleted));
   const dirtyCount = $derived(notes.filter((n) => n.dirty).length);
 
@@ -178,6 +190,10 @@
 
   const selectedNote = $derived(
     notes.find((n) => n.id === selectedNoteId) ?? null
+  );
+
+  const ringingNotes = $derived(
+    notes.filter((n) => !n.deleted && ringingNoteIds.includes(n.id))
   );
 
   const shortcutHint = $derived(
@@ -240,15 +256,17 @@
   // Sync Engine Orchestration
   // ============================================================
 
-  function scheduleSync(delayMs = 1600) {
+  function scheduleSync(delayMs = 500) {
     if (vaultMeta.mode !== 'synced' || !masterKey) return;
     if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
     syncDebounceTimer = setTimeout(() => {
-      void triggerSync();
+      void triggerSync({ silent: false });
     }, delayMs);
   }
 
-  async function triggerSync(forceFullPull = false): Promise<void> {
+  async function triggerSync(
+    options: { forceFullPull?: boolean; silent?: boolean } = {}
+  ): Promise<void> {
     if (vaultMeta.mode !== 'synced' || !masterKey || !vaultMeta.token) return;
     if (syncInFlight) {
       syncQueued = true;
@@ -256,10 +274,14 @@
     }
 
     syncInFlight = true;
-    syncStatus = { state: 'syncing', message: 'Synchronizujem…' };
+    if (!options.silent) {
+      syncStatus = { state: 'syncing', message: 'Synchronizujem…' };
+    }
 
     try {
-      const result = await runBidirectionalSync(vaultMeta, masterKey, { forceFullPull });
+      const result = await runBidirectionalSync(vaultMeta, masterKey, {
+        forceFullPull: options.forceFullPull
+      });
 
       // Merge remote winners into in-memory notes without dropping concurrent edits
       if (result.updatedNotes.length > 0 || result.pushedCount > 0) {
@@ -325,7 +347,7 @@
       syncInFlight = false;
       if (syncQueued) {
         syncQueued = false;
-        void triggerSync();
+        void triggerSync({ silent: true });
       }
     }
   }
@@ -537,7 +559,7 @@
       pickInitialNote(loadedNotes);
 
       if (vaultMeta.mode === 'synced') {
-        void triggerSync();
+        void triggerSync({ forceFullPull: true, silent: false });
       }
     } catch {
       unlockError = 'Nepodarilo sa odomknúť trezor.';
@@ -567,7 +589,7 @@
       pickInitialNote(loadedNotes);
 
       if (vaultMeta.mode === 'synced') {
-        void triggerSync();
+        void triggerSync({ forceFullPull: true, silent: false });
       }
     } catch {
       unlockError = 'Odomknutie biometriou bolo zrušené alebo zlyhalo. Použi heslo.';
@@ -612,7 +634,7 @@
       pickInitialNote(loadedNotes);
 
       if (vaultMeta.mode === 'synced') {
-        void triggerSync();
+        void triggerSync({ forceFullPull: true, silent: false });
       }
     } catch {
       unlockError = 'Neplatný záložný kľúč.';
@@ -683,7 +705,7 @@
     saveStatus = 'saving';
     await persistNote({ ...note, tags: [...note.tags] }, masterKey);
     saveStatus = 'saved';
-    scheduleSync(800);
+    scheduleSync(250);
   }
 
   async function handleNewNote() {
@@ -746,6 +768,42 @@
     } else {
       scheduleSave(updated);
     }
+  }
+
+  async function handleDismissReminder(id: string) {
+    const target = notes.find((n) => n.id === id);
+    if (!target) return;
+    chimeMeta.delete(id);
+    ringingNoteIds = ringingNoteIds.filter((x) => x !== id);
+    if (ringingNoteIds.length === 0) {
+      void requestUserAttention(false);
+    }
+    const updated: Note = {
+      ...target,
+      reminder_at: null,
+      updated_at: Date.now(),
+      dirty: true
+    };
+    notes = notes.map((n) => (n.id === id ? updated : n));
+    await saveImmediately(updated);
+  }
+
+  async function handleSnoozeReminder(id: string, minutes = 10) {
+    const target = notes.find((n) => n.id === id);
+    if (!target) return;
+    chimeMeta.delete(id);
+    ringingNoteIds = ringingNoteIds.filter((x) => x !== id);
+    if (ringingNoteIds.length === 0) {
+      void requestUserAttention(false);
+    }
+    const updated: Note = {
+      ...target,
+      reminder_at: Date.now() + minutes * 60_000,
+      updated_at: Date.now(),
+      dirty: true
+    };
+    notes = notes.map((n) => (n.id === id ? updated : n));
+    await saveImmediately(updated);
   }
 
   async function handleTogglePin(id: string) {
@@ -831,6 +889,14 @@
     if (updated) panelState = updated;
   }
 
+  async function handleToggleAutostart(enabled: boolean) {
+    try {
+      autostartEnabled = await setAutostart(enabled);
+    } catch (err) {
+      authError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
   async function handleToggleAlwaysOnTop() {
     const next = !panelState.alwaysOnTop;
     prefs = { ...prefs, alwaysOnTop: next };
@@ -839,9 +905,10 @@
   }
 
   function estimateTabStripHeight(): number {
-    const tagCount = isLocked ? 0 : Math.min(allTagNames.length, 3);
-    const plusHeight = isLocked ? 0 : 42;
-    return 112 + tagCount * 82 + plusHeight;
+    if (isLocked) return 140;
+    const count = Math.min(sortedActiveNotes.length, 8);
+    if (count === 0) return 170;
+    return Math.min(820, count * 98 + 56);
   }
 
   async function handleCollapseToTabs() {
@@ -849,7 +916,7 @@
     if (updated) panelState = updated;
   }
 
-  async function handleExpandFromTabs(options?: { tag?: string | null; newNote?: boolean }) {
+  async function handleExpandFromTabs(options?: { noteId?: string; newNote?: boolean }) {
     const updated = await setPanelCollapsed(false);
     if (updated) panelState = updated;
 
@@ -862,16 +929,31 @@
 
     showTrash = false;
     aiChatOpen = false;
-    if (options && 'tag' in options) {
-      selectedTag = options.tag ?? null;
-    }
-    if (!isWide) {
+    selectedTag = null;
+
+    if (options?.noteId) {
+      selectedNoteId = options.noteId;
+      prefs = { ...prefs, lastSelectedNoteId: options.noteId };
+      compactView = 'editor';
+    } else if (!isWide) {
       compactView = 'list';
     }
   }
 
   function handleModeChange(mode: EditorViewMode) {
     prefs = { ...prefs, editorMode: mode };
+  }
+
+  function handleContextMenu(e: MouseEvent) {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    // Keep copy/paste context menu only inside editable fields and selectable note preview
+    if (
+      target.closest('input, textarea, .markdown-body')
+    ) {
+      return;
+    }
+    e.preventDefault();
   }
 
   function handleGlobalKeydown(e: KeyboardEvent) {
@@ -896,6 +978,9 @@
       } else if (key === 'l' && vaultMeta.mode !== 'none') {
         e.preventDefault();
         void handleLockVault();
+      } else if (key === 'p' && selectedNote) {
+        e.preventDefault();
+        window.print();
       }
     } else if (e.key === 'Escape') {
       if (showAccountModal && !pendingRecoveryKey) {
@@ -917,11 +1002,41 @@
 
     const onOnline = () => {
       if (vaultMeta.mode === 'synced' && masterKey) {
-        void triggerSync();
+        void triggerSync({ silent: true });
       }
     };
     window.addEventListener('online', onOnline);
 
+    const onWindowFocus = () => {
+      if (vaultMeta.mode === 'synced' && masterKey && navigator.onLine) {
+        void triggerSync({ forceFullPull: true, silent: true });
+      }
+    };
+    window.addEventListener('focus', onWindowFocus);
+
+    const onVisibilityChange = () => {
+      if (vaultMeta.mode !== 'synced' || !masterKey) return;
+      if (document.visibilityState === 'hidden') {
+        if (pendingSaveNote) {
+          const toFlush = pendingSaveNote;
+          pendingSaveNote = null;
+          if (saveTimer) {
+            clearTimeout(saveTimer);
+            saveTimer = null;
+          }
+          void persistNote({ ...toFlush, tags: [...toFlush.tags] }, masterKey).then(() =>
+            triggerSync({ silent: true })
+          );
+        } else if (dirtyCount > 0 && navigator.onLine) {
+          void triggerSync({ silent: true });
+        }
+      } else if (document.visibilityState === 'visible' && navigator.onLine) {
+        void triggerSync({ forceFullPull: true, silent: true });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    // Fast silent background sync every 5s while app is open & unlocked
     const syncInterval = setInterval(() => {
       if (
         vaultMeta.mode === 'synced' &&
@@ -929,9 +1044,59 @@
         document.visibilityState === 'visible' &&
         navigator.onLine
       ) {
-        void triggerSync();
+        void triggerSync({ silent: true });
       }
-    }, 60_000);
+    }, 5_000);
+
+    // 1-second lightweight reminder checker (blinking + gentle chime + Windows taskbar attention)
+    const reminderInterval = setInterval(() => {
+      if (isLocked) return;
+      const now = Date.now();
+      const dueIds: string[] = [];
+
+      for (const note of notes) {
+        if (!note.deleted && typeof note.reminder_at === 'number' && note.reminder_at <= now) {
+          dueIds.push(note.id);
+        }
+      }
+
+      const prevSet = new Set(ringingNoteIds);
+      const changed =
+        dueIds.length !== ringingNoteIds.length ||
+        dueIds.some((id) => !prevSet.has(id));
+
+      if (changed) {
+        ringingNoteIds = dueIds;
+        if (dueIds.length > 0) {
+          void requestUserAttention(true);
+        } else {
+          void requestUserAttention(false);
+        }
+      }
+
+      let shouldChime = false;
+      for (const id of dueIds) {
+        const meta = chimeMeta.get(id);
+        if (!meta) {
+          chimeMeta.set(id, { count: 1, lastAt: now });
+          shouldChime = true;
+        } else if (meta.count < 3 && now - meta.lastAt >= 20_000) {
+          chimeMeta.set(id, { count: meta.count + 1, lastAt: now });
+          shouldChime = true;
+        }
+      }
+
+      // Clean up stale chime counters
+      for (const id of Array.from(chimeMeta.keys())) {
+        if (!dueIds.includes(id)) {
+          chimeMeta.delete(id);
+        }
+      }
+
+      if (shouldChime) {
+        playReminderChime();
+      }
+    }, 1_000);
 
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     systemPrefersDark = mediaQuery.matches;
@@ -951,9 +1116,14 @@
       }
       loading = false;
 
-      const [state, keys] = await Promise.all([getPanelState(), getAiKeyStatus()]);
+      const [state, keys, auto] = await Promise.all([
+        getPanelState(),
+        getAiKeyStatus(),
+        getAutostart()
+      ]);
       panelState = state;
       aiKeyStatus = keys;
+      autostartEnabled = auto;
 
       const bio = await checkBiometricAvailability(state.isDesktop);
       biometricAvailable = bio.available;
@@ -984,7 +1154,7 @@
           searchInputEl.focus();
         }
         if (vaultMeta.mode === 'synced' && masterKey && navigator.onLine) {
-          void triggerSync();
+          void triggerSync({ forceFullPull: true, silent: false });
         }
       });
     })();
@@ -992,7 +1162,10 @@
     return () => {
       window.removeEventListener('resize', onResize);
       window.removeEventListener('online', onOnline);
+      window.removeEventListener('focus', onWindowFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       clearInterval(syncInterval);
+      clearInterval(reminderInterval);
       mediaQuery.removeEventListener('change', onMediaChange);
       if (unlistenState) unlistenState();
       if (unlistenShown) unlistenShown();
@@ -1003,15 +1176,16 @@
   });
 </script>
 
-<svelte:window onkeydown={handleGlobalKeydown} />
+<svelte:window onkeydown={handleGlobalKeydown} oncontextmenu={handleContextMenu} />
 
 {#if panelState.isDesktop && panelState.collapsed}
   <PeekingTabs
     edge={panelState.edge}
     locked={isLocked}
-    topTags={allTagNames}
-    onOpenAll={() => void handleExpandFromTabs({ tag: null })}
-    onOpenTag={(tag) => void handleExpandFromTabs({ tag })}
+    notes={sortedActiveNotes}
+    ringingIds={ringingNoteIds}
+    onOpenAll={() => void handleExpandFromTabs()}
+    onOpenNote={(noteId) => void handleExpandFromTabs({ noteId })}
     onNewNote={() => void handleExpandFromTabs({ newNote: true })}
   />
 {:else}
@@ -1037,7 +1211,7 @@
       authError = null;
       showAccountModal = true;
     }}
-    onSyncNow={() => void triggerSync(true)}
+    onSyncNow={() => void triggerSync({ forceFullPull: true, silent: false })}
     onLock={() => void handleLockVault()}
     onToggleTheme={handleToggleTheme}
     onToggleEdge={handleToggleEdge}
@@ -1045,6 +1219,38 @@
     onCollapse={() => void handleCollapseToTabs()}
     onHide={() => void hideWindow()}
   />
+
+  {#if !isLocked && ringingNotes.length > 0}
+    <div class="reminder-alert-stack" role="alert">
+      {#each ringingNotes as remNote (remNote.id)}
+        <div class="reminder-alert-banner">
+          <button
+            type="button"
+            class="rem-alert-title"
+            onclick={() => handleSelectNote(remNote.id)}
+          >
+            🔔 {remNote.title.trim() || 'Pripomienka'}
+          </button>
+          <div class="rem-alert-actions">
+            <button
+              type="button"
+              class="rem-alert-btn"
+              onclick={() => void handleSnoozeReminder(remNote.id, 10)}
+            >
+              +10 min
+            </button>
+            <button
+              type="button"
+              class="rem-alert-btn done"
+              onclick={() => void handleDismissReminder(remNote.id)}
+            >
+              Hotovo
+            </button>
+          </div>
+        </div>
+      {/each}
+    </div>
+  {/if}
 
   {#if loading}
     <div class="loading-state">Načítavam poznámky…</div>
@@ -1086,6 +1292,15 @@
             trashCount={trashedNotes.length}
             allTags={allTagsWithCounts}
             bind:searchInputEl
+            vaultMode={vaultMeta.mode}
+            username={vaultMeta.username}
+            {syncStatus}
+            {dirtyCount}
+            ringingIds={ringingNoteIds}
+            onOpenAccount={() => {
+              authError = null;
+              showAccountModal = true;
+            }}
             onSearchChange={(v) => (searchQuery = v)}
             onSelectTag={(t) => (selectedTag = t)}
             onToggleTrash={(v) => (showTrash = v)}
@@ -1120,12 +1335,22 @@
               syncBadge={editorSyncBadge}
               {shortcutHint}
               {aiActive}
+              isRinging={ringingNoteIds.includes(selectedNote.id)}
               onRunAiAction={handleRunNoteAiAction}
               onCreateNoteFromAi={(title, content) => void handleCreateNoteFromAi(title, content)}
               onUpdateTitle={(title) => updateSelectedNote({ title })}
               onUpdateContent={(content) => updateSelectedNote({ content })}
               onUpdateTags={(tags) => updateSelectedNote({ tags }, true)}
               onUpdateColor={(color) => updateSelectedNote({ color }, true)}
+              onUpdateAttachments={(attachments) => updateSelectedNote({ attachments }, true)}
+              onUpdateReminder={(reminder_at) => {
+                chimeMeta.delete(selectedNote.id);
+                if (!reminder_at || reminder_at > Date.now()) {
+                  ringingNoteIds = ringingNoteIds.filter((x) => x !== selectedNote.id);
+                  if (ringingNoteIds.length === 0) void requestUserAttention(false);
+                }
+                updateSelectedNote({ reminder_at }, true);
+              }}
               onModeChange={handleModeChange}
               onTogglePin={() => void handleTogglePin(selectedNote.id)}
               onDelete={() => void handleSoftDelete(selectedNote.id)}
@@ -1155,15 +1380,18 @@
       {aiKeyStatus}
       {biometricAvailable}
       {biometricLabel}
+      isDesktop={panelState.isDesktop}
+      {autostartEnabled}
       onUpdateAiSettings={(next) => (aiSettings = next)}
       onUpdateAiKeyStatus={(next) => (aiKeyStatus = next)}
+      onToggleAutostart={(v) => void handleToggleAutostart(v)}
       onDisableBiometric={handleDisableBiometric}
       onClose={() => (showAccountModal = false)}
       onLogin={(p) => void handleLogin(p)}
       onRegister={(p) => void handleRegister(p)}
       onEnableLocalE2ee={(pw) => void handleEnableLocalE2ee(pw)}
       onRefreshSession={(pw) => void handleRefreshSession(pw)}
-      onSyncNow={() => void triggerSync(true)}
+      onSyncNow={() => void triggerSync({ forceFullPull: true, silent: false })}
       onLockNow={() => void handleLockVault()}
       onLogout={() => void handleResetOrLogout()}
       onConfirmRecoverySaved={() => {
@@ -1299,5 +1527,65 @@
     padding: 3px 9px;
     border-radius: 5px;
     flex-shrink: 0;
+  }
+
+  .reminder-alert-stack {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+  }
+
+  .reminder-alert-banner {
+    padding: 7px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    border-bottom: 1px solid rgba(0, 0, 0, 0.12);
+    animation: banner-blink 1.2s ease-in-out infinite;
+  }
+
+  .rem-alert-title {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: inherit;
+    font-weight: 650;
+  }
+
+  .rem-alert-actions {
+    display: flex;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .rem-alert-btn {
+    padding: 3px 8px;
+    border-radius: 5px;
+    font-size: 11.5px;
+    font-weight: 650;
+    background: rgba(255, 255, 255, 0.24);
+    color: #ffffff;
+  }
+
+  .rem-alert-btn.done {
+    background: #ffffff;
+    color: #141824;
+  }
+
+  @keyframes banner-blink {
+    0%, 100% {
+      background: #dc2626;
+      color: #ffffff;
+    }
+    50% {
+      background: #d97706;
+      color: #ffffff;
+    }
   }
 </style>

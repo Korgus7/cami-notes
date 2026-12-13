@@ -7,11 +7,22 @@ marked.setOptions({
 });
 
 export function renderMarkdown(source: string): string {
-  if (!source.trim()) {
+  const normalized = source.replace(/\r\n?/g, '\n').replace(/[\u2028\u2029]/g, '\n');
+  if (!normalized.trim()) {
     return '<p class="md-empty">Prázdna poznámka…</p>';
   }
 
-  const rawHtml = marked.parse(source, { async: false }) as string;
+  // Preserve extra intentional blank lines (3+ consecutive newlines)
+  const withBlankSpacers = normalized.replace(/\n{3,}/g, (match) => {
+    const extra = match.length - 2;
+    return '\n\n' + '<br>\n'.repeat(extra) + '\n';
+  });
+
+  const rawHtml = marked.parse(withBlankSpacers, {
+    async: false,
+    gfm: true,
+    breaks: true
+  }) as string;
 
   const cleanHtml = DOMPurify.sanitize(rawHtml, {
     USE_PROFILES: { html: true },

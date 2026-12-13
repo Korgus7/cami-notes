@@ -15,8 +15,11 @@
     aiKeyStatus: AiKeyStatus;
     biometricAvailable: boolean;
     biometricLabel: string;
+    isDesktop: boolean;
+    autostartEnabled: boolean;
     onUpdateAiSettings: (next: AiSettings) => void;
     onUpdateAiKeyStatus: (next: AiKeyStatus) => void;
+    onToggleAutostart: (enabled: boolean) => void;
     onDisableBiometric: () => void;
     onClose: () => void;
     onLogin: (params: { apiBaseUrl: string; username: string; password: string }) => void;
@@ -46,8 +49,11 @@
     aiKeyStatus,
     biometricAvailable,
     biometricLabel,
+    isDesktop,
+    autostartEnabled,
     onUpdateAiSettings,
     onUpdateAiKeyStatus,
+    onToggleAutostart,
     onDisableBiometric,
     onClose,
     onLogin,
@@ -71,6 +77,9 @@
   let confirmPassword = $state('');
   let inviteCode = $state('');
   let reauthPassword = $state('');
+  let showPassword = $state(false);
+  let showConfirmPassword = $state(false);
+  let showReauthPassword = $state(false);
 
   let localError = $state<string | null>(null);
   let copied = $state(false);
@@ -243,7 +252,11 @@
         />
       {:else if pendingRecoveryKey}
         <div class="recovery-box">
-          <p class="info-text">
+          <div class="disconnected-banner">
+          ● Nepripojené k serveru – poznámky sa zatiaľ ukladajú iba v tomto zariadení.
+        </div>
+
+        <p class="info-text">
             Tvoje poznámky sú šifrované <strong>AES-GCM 256-bit</strong> priamo v zariadení.
             Ak zabudneš heslo, tento záložný kľúč je jediný spôsob, ako ich obnoviť.
           </p>
@@ -292,7 +305,14 @@
           </div>
           <div class="summary-row">
             <span class="label">Stav</span>
-            <span class="value">{syncStatus.message}</span>
+            <span
+              class="value"
+              class:badge-ok={syncStatus.state === 'synced'}
+              class:badge-warn={syncStatus.state === 'offline' || syncStatus.state === 'syncing'}
+              class:badge-err={syncStatus.state === 'error'}
+            >
+              {syncStatus.message}
+            </span>
           </div>
           <div class="summary-row">
             <span class="label">Posledný sync</span>
@@ -313,12 +333,22 @@
         {#if syncStatus.state === 'error' && syncStatus.authExpired}
           <form class="reauth-box" onsubmit={handleReauthSubmit}>
             <p class="reauth-title">Platnosť prihlásenia vypršala – zadaj heslo pre obnovenie:</p>
-            <input
-              type="password"
-              placeholder="Heslo k účtu @{vaultMeta.username}"
-              bind:value={reauthPassword}
-              disabled={busy}
-            />
+            <div class="pw-wrap">
+              <input
+                type={showReauthPassword ? 'text' : 'password'}
+                placeholder="Heslo k účtu @{vaultMeta.username}"
+                bind:value={reauthPassword}
+                disabled={busy}
+              />
+              <button
+                type="button"
+                class="pw-toggle"
+                onclick={() => (showReauthPassword = !showReauthPassword)}
+                title={showReauthPassword ? 'Skryť heslo' : 'Ukázať heslo'}
+              >
+                {showReauthPassword ? '🙈' : '👁'}
+              </button>
+            </div>
             {#if displayError}
               <p class="error-msg">{displayError}</p>
             {/if}
@@ -369,6 +399,10 @@
           {/if}
         </div>
       {:else}
+        <div class="disconnected-banner">
+          ● Nepripojené k serveru – poznámky sa zatiaľ ukladajú iba v tomto zariadení.
+        </div>
+
         <p class="info-text">
           {#if vaultMeta.mode === 'local'}
             Máš zapnutý lokálny E2EE trezor. Prihlásením alebo registráciou pripojíš šifrovanú synchronizáciu cez server.
@@ -422,25 +456,69 @@
 
           <label class="field">
             <span>Heslo {tab !== 'login' ? '(min. 8 znakov)' : ''}</span>
-            <input
-              type="password"
-              placeholder="••••••••"
-              bind:value={password}
-              disabled={busy}
-              autocomplete={tab === 'login' ? 'current-password' : 'new-password'}
-            />
+            <div class="pw-wrap">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                placeholder="••••••••"
+                bind:value={password}
+                disabled={busy}
+                autocomplete={tab === 'login' ? 'current-password' : 'new-password'}
+              />
+              <button
+                type="button"
+                class="pw-toggle"
+                onclick={() => (showPassword = !showPassword)}
+                title={showPassword ? 'Skryť heslo' : 'Ukázať heslo'}
+                aria-label={showPassword ? 'Skryť heslo' : 'Ukázať heslo'}
+              >
+                {#if showPassword}
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                    <path d="m1 1 22 22" />
+                  </svg>
+                {:else}
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                {/if}
+              </button>
+            </div>
           </label>
 
           {#if tab === 'register' || tab === 'local'}
             <label class="field">
               <span>Potvrdiť heslo</span>
-              <input
-                type="password"
-                placeholder="••••••••"
-                bind:value={confirmPassword}
-                disabled={busy}
-                autocomplete="new-password"
-              />
+              <div class="pw-wrap">
+                <input
+                  type={showConfirmPassword ? 'text' : 'password'}
+                  placeholder="••••••••"
+                  bind:value={confirmPassword}
+                  disabled={busy}
+                  autocomplete="new-password"
+                />
+                <button
+                  type="button"
+                  class="pw-toggle"
+                  onclick={() => (showConfirmPassword = !showConfirmPassword)}
+                  title={showConfirmPassword ? 'Skryť heslo' : 'Ukázať heslo'}
+                  aria-label={showConfirmPassword ? 'Skryť heslo' : 'Ukázať heslo'}
+                >
+                  {#if showConfirmPassword}
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                      <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                      <path d="m1 1 22 22" />
+                    </svg>
+                  {:else}
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                      <circle cx="12" cy="12" r="3" />
+                    </svg>
+                  {/if}
+                </button>
+              </div>
             </label>
           {/if}
 
@@ -502,6 +580,20 @@
             </button>
           </div>
         {/if}
+      {/if}
+
+      {#if !pendingRecoveryKey && mainSection === 'account' && isDesktop}
+        <label class="autostart-row">
+          <div class="autostart-text">
+            <span class="autostart-title">Spúšťať pri štarte Windowsu</span>
+            <span class="autostart-sub">Otvorí sa potichu ako záložky pri okraji obrazovky</span>
+          </div>
+          <input
+            type="checkbox"
+            checked={autostartEnabled}
+            onchange={(e) => onToggleAutostart(e.currentTarget.checked)}
+          />
+        </label>
       {/if}
     </div>
   </div>
@@ -819,6 +911,52 @@
     color: var(--success) !important;
   }
 
+  .badge-warn {
+    color: var(--pin) !important;
+  }
+
+  .badge-err {
+    color: var(--danger) !important;
+  }
+
+  .disconnected-banner {
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    color: var(--pin);
+    font-size: 12px;
+    font-weight: 550;
+  }
+
+  .pw-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .pw-wrap input {
+    width: 100%;
+    padding-right: 34px;
+  }
+
+  .pw-toggle {
+    position: absolute;
+    right: 4px;
+    width: 28px;
+    height: 28px;
+    border-radius: 5px;
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .pw-toggle:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+  }
+
   .reauth-box {
     padding: 10px;
     border-radius: var(--radius-sm);
@@ -866,5 +1004,42 @@
     display: flex;
     justify-content: center;
     gap: 8px;
+  }
+
+  .autostart-row {
+    margin-top: 6px;
+    padding: 9px 11px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-app);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    cursor: pointer;
+  }
+
+  .autostart-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .autostart-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .autostart-sub {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .autostart-row input {
+    width: 17px;
+    height: 17px;
+    accent-color: var(--accent);
+    flex-shrink: 0;
   }
 </style>

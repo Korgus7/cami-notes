@@ -245,7 +245,8 @@ textarea:focus-visible {
   color: var(--text-primary);
   font-size: 14px;
   line-height: 1.65;
-  word-wrap: break-word;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .markdown-body > *:first-child {
@@ -325,6 +326,9 @@ textarea:focus-visible {
   background: var(--bg-code);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   overflow-x: auto;
 }
 
@@ -378,4 +382,99 @@ textarea:focus-visible {
 .markdown-body .md-empty {
   color: var(--text-muted);
   font-style: italic;
+}
+
+/* Clean print layout: prints only the active note content & photos */
+.print-sheet {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 14mm;
+  }
+
+  html,
+  body {
+    height: auto !important;
+    width: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  .app-shell,
+  .workspace,
+  .editor-slot,
+  .editor-pane {
+    height: auto !important;
+    width: auto !important;
+    overflow: visible !important;
+    display: block !important;
+    border: none !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+    padding: 0 !important;
+  }
+
+  .topbar,
+  .reminder-alert-stack,
+  .reminder-bar,
+  .reminder-pill-row,
+  .sidebar-slot,
+  .trash-banner,
+  .editor-head,
+  .tags-row,
+  .toolbar,
+  .ai-bar,
+  .editor-body,
+  .attachments-tray,
+  .status-bar,
+  .drop-overlay,
+  .lightbox-backdrop,
+  .toast,
+  .backdrop {
+    display: none !important;
+  }
+
+  .print-sheet {
+    display: block !important;
+    color: #111111 !important;
+    background: #ffffff !important;
+  }
+
+  .print-sheet h1 {
+    margin: 0 0 6px !important;
+    font-size: 20pt !important;
+    border-bottom: 1px solid #d1d5db !important;
+    padding-bottom: 6px !important;
+  }
+
+  .print-meta {
+    font-size: 9.5pt;
+    color: #4b5563;
+    margin-bottom: 14px;
+  }
+
+  .print-sheet .markdown-body {
+    color: #111111 !important;
+    font-size: 11pt !important;
+    line-height: 1.55 !important;
+  }
+
+  .print-photos {
+    margin-top: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .print-photo {
+    max-width: 100%;
+    max-height: 220mm;
+    object-fit: contain;
+    page-break-inside: avoid;
+    border: 1px solid #e5e7eb;
+    border-radius: 4px;
+  }
 }

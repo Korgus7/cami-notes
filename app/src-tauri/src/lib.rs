@@ -8,7 +8,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    PhysicalPosition, PhysicalSize, WindowEvent,
+    PhysicalPosition, PhysicalSize, UserAttentionType, WindowEvent,
 };
 
 #[cfg(desktop)]
@@ -91,7 +91,7 @@ fn apply_window_geometry(
                     }
                 }
                 if let Some(h) = collapsed_height_override {
-                    guard.collapsed_height_logical = h.clamp(140, 560);
+                    guard.collapsed_height_logical = h.clamp(140, 860);
                 }
                 guard.public.edge = if edge == "left" {
                     "left".to_string()
@@ -108,12 +108,12 @@ fn apply_window_geometry(
 
     let (width_px, height_px, y) = if collapsed {
         let w = (36.0 * scale).round() as u32;
-        let max_h = work_area.size.height.saturating_sub(40).max(160);
+        let top_offset = (12.0 * scale).round() as i32;
+        let max_h = work_area.size.height.saturating_sub(24).max(160);
         let h = (((collapsed_h_logical as f64) * scale).round() as u32).min(max_h);
-        let centered_y =
-            work_area.position.y + ((work_area.size.height as i32 - h as i32) / 2).max(0);
+        let top_y = work_area.position.y + top_offset;
         let _ = window.set_resizable(false);
-        (w, h, centered_y)
+        (w, h, top_y)
     } else {
         let min_w = (320.0 * scale).round() as u32;
         let max_w = ((work_area.size.width as f64) * 0.85).round() as u32;
@@ -277,10 +277,91 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+#[tauri::command]
+fn request_user_attention(app: AppHandle, active: bool) {
+    #[cfg(desktop)]
+    {
+        if let Some(window) = app.get_webview_window("main") {
+            let mode = if active {
+                Some(UserAttentionType::Informational)
+            } else {
+                None
+            };
+            let _ = window.request_user_attention(mode);
+        }
+    }
+    #[cfg(not(desktop))]
+    let _ = (app, active);
+}
+
+#[cfg(target_os = "windows")]
+const AUTOSTART_REG_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(target_os = "windows")]
+const AUTOSTART_VALUE_NAME: &str = "CamiNotes";
+
+#[tauri::command]
+fn get_autostart() -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let Ok(run_key) = hkcu.open_subkey(AUTOSTART_REG_PATH) else {
+            return Ok(false);
+        };
+        let val: Result<String, _> = run_key.get_value(AUTOSTART_VALUE_NAME);
+        return Ok(val.map(|s| !s.trim().is_empty()).unwrap_or(false));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+        use winreg::RegKey;
+
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let run_key = hkcu
+            .open_subkey_with_flags(AUTOSTART_REG_PATH, KEY_SET_VALUE)
+            .map_err(|e| format!("Nepodarilo sa otvoriť register Windowsu: {e}"))?;
+
+        if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("Nepodarilo sa zistiť cestu k aplikácii: {e}"))?;
+            let cmd = format!("\"{}\" --autostart", exe.display());
+            run_key
+                .set_value(AUTOSTART_VALUE_NAME, &cmd)
+                .map_err(|e| format!("Nepodarilo sa zapísať Autostart: {e}"))?;
+            Ok(true)
+        } else {
+            let _ = run_key.delete_value(AUTOSTART_VALUE_NAME);
+            Ok(false)
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
+        Ok(false)
+    }
+}
+
 #[cfg(desktop)]
 fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    // 1. Dock side panel to right edge on startup (expanded, alwaysOnTop = false)
-    let _ = apply_window_geometry(app.handle(), "right", false, Some(420), None);
+    // 1. Dock side panel to right edge on startup (start collapsed to tabs when launched via --autostart)
+    let started_from_autostart = std::env::args().any(|a| a == "--autostart");
+    let _ = apply_window_geometry(
+        app.handle(),
+        "right",
+        started_from_autostart,
+        Some(420),
+        None,
+    );
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_always_on_top(false);
     }
@@ -440,6 +521,9 @@ pub fn run() {
             hide_window,
             toggle_window,
             quit_app,
+            request_user_attention,
+            get_autostart,
+            set_autostart,
             ai::ai_get_key_status,
             ai::ai_save_api_key,
             ai::ai_delete_api_key,

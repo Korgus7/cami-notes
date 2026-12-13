@@ -83,6 +83,22 @@
 </script>
 
 <header class="topbar" data-tauri-drag-region>
+  {#if isDesktop}
+    <button
+      class="icon-btn collapse-edge-btn"
+      onclick={onCollapse}
+      title="Zasunúť na záložky pri okraji (Alt+N)"
+    >
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        {#if edge === 'right'}
+          <path d="M9 18l6-6-6-6" />
+        {:else}
+          <path d="M15 18l-6-6 6-6" />
+        {/if}
+      </svg>
+    </button>
+  {/if}
+
   <div class="left" data-tauri-drag-region>
     {#if showBack && !locked}
       <button class="icon-btn back-btn" onclick={onBack} title="Späť na zoznam (Esc)">
@@ -198,20 +214,6 @@
         </svg>
       </button>
 
-      <button
-        class="icon-btn"
-        onclick={onCollapse}
-        title="Zasunúť na záložky pri okraji (Alt+N)"
-      >
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          {#if edge === 'right'}
-            <path d="M9 18l6-6-6-6" />
-          {:else}
-            <path d="M15 18l-6-6 6-6" />
-          {/if}
-        </svg>
-      </button>
-
       <button class="icon-btn close-btn" onclick={onHide} title="Skryť úplne do lišty">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
           <path d="M18 6L6 18M6 6l12 12" />
@@ -224,13 +226,17 @@
 <style>
   .topbar {
     height: 44px;
-    padding: 0 8px 0 11px;
+    padding: 0 8px 0 6px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: 5px;
     background: var(--bg-surface);
     border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .collapse-edge-btn {
     flex-shrink: 0;
   }
 
