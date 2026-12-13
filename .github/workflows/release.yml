@@ -74,19 +74,23 @@ jobs:
           cache-dependency-path: app/package-lock.json
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android NDK and Build Tools
+      - name: Configure Android SDK and NDK
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)
+          echo "Using ANDROID_HOME=$SDK_ROOT and sdkmanager=$SDKMANAGER"
+          (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Setup Rust (aarch64-linux-android)
         uses: dtolnay/rust-toolchain@stable
@@ -104,11 +108,11 @@ jobs:
 
       - name: Initialize Tauri Android project
         working-directory: app
-        run: npm run tauri android init -- --ci
+        run: npm run tauri -- android init --ci --skip-targets-install
 
       - name: Build Android APK (arm64)
         working-directory: app
-        run: npm run tauri android build -- --apk --target aarch64
+        run: npm run tauri -- android build --apk --target aarch64 --ci
 
       - name: Sign & align Android APK
         env:
