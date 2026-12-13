@@ -76,6 +76,9 @@ export async function runNoteAiAction(
   action: AiNoteAction,
   customInstruction?: string
 ): Promise<AiCompleteResponse> {
+  if (note.secret) {
+    throw new Error('Táto poznámka je označená ako Tajná — AI k nej nemá prístup.');
+  }
   const noteBlock = [
     `Názov: ${note.title.trim() || 'Bez názvu'}`,
     note.tags.length > 0 ? `Štítky: ${note.tags.map((t) => `#${t}`).join(', ')}` : null,
@@ -132,8 +135,9 @@ export async function runNotesChat(
 ): Promise<AiCompleteResponse> {
   let contextChars = 0;
   const serializedNotes: string[] = [];
+  const safeNotes = contextNotes.filter((n) => !n.secret && !n.deleted);
 
-  for (const note of contextNotes) {
+  for (const note of safeNotes) {
     const entry = [
       `### ${note.title.trim() || 'Bez názvu'}`,
       note.tags.length > 0 ? `Štítky: ${note.tags.map((t) => `#${t}`).join(', ')}` : '',

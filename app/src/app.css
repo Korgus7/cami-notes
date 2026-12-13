@@ -306,10 +306,15 @@ textarea:focus-visible {
   gap: 0.5em;
 }
 
+.markdown-body li.task-done {
+  opacity: 0.65;
+  text-decoration: line-through;
+}
+
 .markdown-body input.md-task-checkbox {
-  margin-top: 0.28em;
-  width: 15px;
-  height: 15px;
+  margin-top: 0.25em;
+  width: 17px;
+  height: 17px;
   accent-color: var(--accent);
   cursor: pointer;
   flex-shrink: 0;

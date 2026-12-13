@@ -227,9 +227,8 @@
                 role="menuitem"
                 onclick={() => runAndClose(onLock)}
               >
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                <svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor">
+                  <path fill-rule="evenodd" clip-rule="evenodd" d="M7 10V7.5a5 5 0 0 1 10 0V10h1.5A2.5 2.5 0 0 1 21 12.5v7A2.5 2.5 0 0 1 18.5 22h-13A2.5 2.5 0 0 1 3 19.5v-7A2.5 2.5 0 0 1 5.5 10H7Zm2.2 0h5.6V7.5a2.8 2.8 0 1 0-5.6 0V10Zm2.8 4a1.5 1.5 0 0 0-.9 2.7V18a.9.9 0 1 0 1.8 0v-1.3A1.5 1.5 0 0 0 12 14Z" />
                 </svg>
                 <span class="menu-item-label">Zamknúť trezor</span>
                 {#if isDesktop}
@@ -254,22 +253,23 @@
             <div class="font-stepper">
               <button
                 type="button"
-                class="step-btn"
+                class="step-btn step-small"
                 disabled={fontSize <= MIN_FONT_SIZE}
                 onclick={() => onChangeFontSize(fontSize - 1)}
                 title="Zmenšiť písmo"
+                aria-label="Zmenšiť písmo"
               >
-                A−
+                A
               </button>
-              <span class="font-val">{fontSize}</span>
               <button
                 type="button"
-                class="step-btn"
+                class="step-btn step-large"
                 disabled={fontSize >= MAX_FONT_SIZE}
                 onclick={() => onChangeFontSize(fontSize + 1)}
                 title="Zväčšiť písmo"
+                aria-label="Zväčšiť písmo"
               >
-                A+
+                A
               </button>
             </div>
           </div>
@@ -281,13 +281,13 @@
             onclick={onToggleTheme}
           >
             {#if resolvedTheme === 'dark'}
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="4" />
-                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="4.2" fill="currentColor" />
+                <path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.55 1.55M17.52 17.52l1.55 1.55M2 12h2.2M19.8 12H22M6.48 17.52l-1.55 1.55M19.07 4.93l-1.55 1.55" />
               </svg>
             {:else}
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z" />
               </svg>
             {/if}
             <span class="menu-item-label">Téma: {themeLabel}</span>
@@ -587,12 +587,20 @@
     height: 28px;
     padding: 0 6px;
     border-radius: 4px;
-    font-size: 12.5px;
-    font-weight: 700;
+    font-weight: 800;
+    line-height: 1;
     color: var(--text-primary);
     display: inline-flex;
     align-items: center;
     justify-content: center;
+  }
+
+  .step-small {
+    font-size: 12.5px;
+  }
+
+  .step-large {
+    font-size: 19px;
   }
 
   .step-btn:hover:not(:disabled) {
@@ -602,15 +610,6 @@
   .step-btn:disabled {
     opacity: 0.35;
     cursor: not-allowed;
-  }
-
-  .font-val {
-    min-width: 24px;
-    text-align: center;
-    font-size: 12.5px;
-    font-weight: 650;
-    color: var(--text-secondary);
-    font-variant-numeric: tabular-nums;
   }
 
   .status-pip {

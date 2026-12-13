@@ -36,15 +36,19 @@
   let copiedIdx = $state<number | null>(null);
   let threadEl = $state<HTMLDivElement | null>(null);
 
+  const secretNotesCount = $derived(allNotes.filter((n) => !n.deleted && n.secret).length);
+  const selectableNotes = $derived(allNotes.filter((n) => !n.deleted && !n.secret));
+  const filteredSafeNotes = $derived(filteredNotes.filter((n) => !n.deleted && !n.secret));
+
   const contextNotes = $derived.by(() => {
     if (scope === 'current') {
-      return currentNote && !currentNote.deleted ? [currentNote] : [];
+      return currentNote && !currentNote.deleted && !currentNote.secret ? [currentNote] : [];
     }
     if (scope === 'custom') {
       const idSet = new Set(customSelectedIds);
-      return allNotes.filter((n) => !n.deleted && idSet.has(n.id));
+      return selectableNotes.filter((n) => idSet.has(n.id));
     }
-    return filteredNotes.filter((n) => !n.deleted);
+    return filteredSafeNotes;
   });
 
   const providerLabel = $derived(
@@ -161,13 +165,13 @@
         class:active={scope === 'filtered'}
         onclick={() => selectScope('filtered')}
       >
-        Nájdené ({filteredNotes.filter((n) => !n.deleted).length})
+        Nájdené ({filteredSafeNotes.length})
       </button>
       <button
         type="button"
         class="scope-pill"
         class:active={scope === 'current'}
-        disabled={!currentNote || currentNote.deleted}
+        disabled={!currentNote || currentNote.deleted || Boolean(currentNote.secret)}
         onclick={() => selectScope('current')}
       >
         Aktuálna
@@ -178,18 +182,20 @@
         class:active={scope === 'custom'}
         onclick={() => selectScope('custom')}
       >
-        Vybrať ({customSelectedIds.length})
+        Vybrať ({customSelectedIds.filter((id) => selectableNotes.some((n) => n.id === id)).length})
       </button>
     </div>
-    <span class="context-summary">Kontext: {contextNotes.length} pozn.</span>
+    <span class="context-summary">
+      Kontext: {contextNotes.length} pozn.{secretNotesCount > 0 ? ` · ${secretNotesCount} tajných mimo AI` : ''}
+    </span>
   </div>
 
   {#if scope === 'custom' && showPicker}
     <div class="note-picker">
-      {#if allNotes.filter((n) => !n.deleted).length === 0}
-        <p class="picker-empty">Žiadne dostupné poznámky.</p>
+      {#if selectableNotes.length === 0}
+        <p class="picker-empty">Žiadne dostupné poznámky (tajné sú skryté pred AI).</p>
       {:else}
-        {#each allNotes.filter((n) => !n.deleted) as note (note.id)}
+        {#each selectableNotes as note (note.id)}
           <label class="picker-row">
             <input
               type="checkbox"

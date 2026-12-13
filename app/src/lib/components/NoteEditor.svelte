@@ -1,12 +1,23 @@
 <script lang="ts">
-  import type { EditorViewMode, Note, NoteAttachment, NoteColor } from '$lib/types';
+  import { onMount } from 'svelte';
+  import type { Note, NoteAttachment, NoteColor } from '$lib/types';
   import type { AiNoteAction } from '$lib/ai/types';
   import { normalizeTag } from '$lib/storage/notesDb';
+  import { countWords, renderMarkdown } from '$lib/utils/markdown';
+  import { editorElementToMarkdown, markdownToEditorHtml } from '$lib/utils/wysiwyg';
+  import type { VoiceSettings } from '$lib/voice/settings';
+  import { startMicRecording, type MicRecordingSession } from '$lib/voice/recorder';
   import {
-    countWords,
-    renderMarkdown,
-    toggleCheckboxInMarkdown
-  } from '$lib/utils/markdown';
+    subscribeWhisperState,
+    transcribeWithLocalWhisper,
+    type WhisperProgress
+  } from '$lib/voice/whisperClient';
+  import {
+    isTtsSupported,
+    markdownToSpeechText,
+    speakText,
+    stopSpeaking
+  } from '$lib/voice/tts';
   import {
     downloadAttachment,
     formatFileSize,
@@ -26,9 +37,9 @@
 
   interface Props {
     note: Note;
-    mode: EditorViewMode;
-    canSplit: boolean;
+    isDesktop: boolean;
     fontSize: number;
+    voiceSettings: VoiceSettings;
     availableTags: string[];
     saveStatus: 'saved' | 'saving';
     syncBadge: string;
@@ -46,9 +57,9 @@
     onUpdateColor: (color: NoteColor) => void;
     onUpdateAttachments: (attachments: NoteAttachment[]) => void;
     onUpdateReminder: (reminderAt: number | null) => void;
-    onModeChange: (mode: EditorViewMode) => void;
     onChangeFontSize: (next: number) => void;
     onTogglePin: () => void;
+    onToggleSecret: () => void;
     onDelete: () => void;
     onRestore: () => void;
     onPermanentDelete: () => void;
@@ -56,9 +67,9 @@
 
   let {
     note,
-    mode,
-    canSplit,
+    isDesktop,
     fontSize,
+    voiceSettings,
     availableTags,
     saveStatus,
     syncBadge,
@@ -73,16 +84,16 @@
     onUpdateColor,
     onUpdateAttachments,
     onUpdateReminder,
-    onModeChange,
     onChangeFontSize,
     onTogglePin,
+    onToggleSecret,
     onDelete,
     onRestore,
     onPermanentDelete
   }: Props = $props();
 
   let tagDraft = $state('');
-  let textareaEl = $state<HTMLTextAreaElement | null>(null);
+  let editorEl = $state<HTMLDivElement | null>(null);
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let colorInputEl = $state<HTMLInputElement | null>(null);
   let attachBusy = $state(false);
@@ -91,6 +102,142 @@
   let lightboxAttachment = $state<NoteAttachment | null>(null);
   let showReminderPicker = $state(false);
   let reminderDraft = $state('');
+
+  // Active formatting states for toolbar highlight
+  let fmtActive = $state({
+    heading: false,
+    bold: false,
+    italic: false,
+    bullet: false,
+    checklist: false
+  });
+
+  // Voice dictation (local Whisper) & read-aloud (TTS) state
+  let micSession: MicRecordingSession | null = null;
+  let isRecording = $state(false);
+  let recSeconds = $state(0);
+  let recLevel = $state(0);
+  let isTranscribing = $state(false);
+  let whisperProgress = $state<WhisperProgress>({ phase: 'idle', model: null, progress: 0 });
+  let voiceError = $state<string | null>(null);
+  let isSpeaking = $state(false);
+
+  onMount(() => {
+    const unsub = subscribeWhisperState((s) => {
+      whisperProgress = s;
+    });
+    return () => {
+      unsub();
+      if (micSession) {
+        micSession.cancel();
+        micSession = null;
+      }
+      stopSpeaking();
+    };
+  });
+
+  function formatRecTime(sec: number): string {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}:${s < 10 ? '0' : ''}${s}`;
+  }
+
+  async function handleToggleDictation() {
+    if (note.deleted || isTranscribing) return;
+    voiceError = null;
+
+    if (isRecording && micSession) {
+      const session = micSession;
+      micSession = null;
+      isRecording = false;
+      recLevel = 0;
+      isTranscribing = true;
+      try {
+        const audio = await session.stop();
+        if (audio.length < 3200) {
+          voiceError = 'Nahrávka bola príliš krátka — skús hovoriť dlhšie.';
+          return;
+        }
+        const text = await transcribeWithLocalWhisper(
+          audio,
+          voiceSettings.model,
+          voiceSettings.language
+        );
+        if (!text) {
+          voiceError = 'Nepodarilo sa rozpoznať žiadnu reč.';
+          return;
+        }
+        if (ensureEditorFocused()) {
+          const existing = (editorEl?.textContent ?? '').trim();
+          const prefix = existing && !existing.endsWith(' ') && !existing.endsWith('\n') ? ' ' : '';
+          document.execCommand('insertText', false, prefix + text);
+          syncFromEditor();
+        }
+      } catch (err) {
+        voiceError =
+          err instanceof Error ? err.message : 'Prepis hlasu lokálnym Whisperom zlyhal.';
+      } finally {
+        isTranscribing = false;
+      }
+      return;
+    }
+
+    stopSpeaking();
+    isSpeaking = false;
+    recSeconds = 0;
+    recLevel = 0;
+    try {
+      micSession = await startMicRecording({
+        onLevel: (lvl) => (recLevel = lvl),
+        onSeconds: (sec) => (recSeconds = sec)
+      });
+      isRecording = true;
+    } catch (err) {
+      voiceError = err instanceof Error ? err.message : 'Nepodarilo sa zapnúť mikrofón.';
+    }
+  }
+
+  function handleCancelDictation() {
+    if (micSession) {
+      micSession.cancel();
+      micSession = null;
+    }
+    isRecording = false;
+    recSeconds = 0;
+    recLevel = 0;
+  }
+
+  function handleToggleSpeak() {
+    voiceError = null;
+    if (isSpeaking) {
+      stopSpeaking();
+      isSpeaking = false;
+      return;
+    }
+
+    // If user selected text inside the editor, read only the selection; otherwise read the whole note
+    let textToRead = '';
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && editorEl && editorEl.contains(sel.anchorNode)) {
+      textToRead = sel.toString().trim();
+    }
+    if (!textToRead) {
+      textToRead = markdownToSpeechText(note.title, note.content);
+    }
+
+    speakText(textToRead, voiceSettings, {
+      onStart: () => (isSpeaking = true),
+      onEnd: () => (isSpeaking = false),
+      onError: (msg) => {
+        isSpeaking = false;
+        voiceError = msg;
+      }
+    });
+  }
+
+  // Track last markdown emitted by our own contenteditable so $effect never resets caret while typing
+  let lastSyncedMd = '';
+  let lastSyncedNoteId = '';
 
   const attachments = $derived(note.attachments ?? []);
   const imageAttachments = $derived(attachments.filter(isImageAttachment));
@@ -120,8 +267,211 @@
       attachError = null;
       lightboxAttachment = null;
       previousContentForUndo = null;
+      voiceError = null;
+      handleCancelDictation();
+      stopSpeaking();
+      isSpeaking = false;
     }
   });
+
+  $effect(() => {
+    const el = editorEl;
+    const content = note.content;
+    const id = note.id;
+    if (!el) return;
+    if (id !== lastSyncedNoteId || content !== lastSyncedMd) {
+      lastSyncedNoteId = id;
+      lastSyncedMd = content;
+      el.innerHTML = markdownToEditorHtml(content);
+    }
+  });
+
+  function syncFromEditor() {
+    if (!editorEl || note.deleted) return;
+    const md = editorElementToMarkdown(editorEl);
+    lastSyncedNoteId = note.id;
+    lastSyncedMd = md;
+    if (md !== note.content) {
+      onUpdateContent(md);
+    }
+    refreshFormatState();
+  }
+
+  function findAncestorInEditor(tagNames: string[]): HTMLElement | null {
+    if (!editorEl) return null;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return null;
+    let node: Node | null = sel.anchorNode;
+    if (!node || !editorEl.contains(node)) return null;
+    while (node && node !== editorEl) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const el = node as HTMLElement;
+        if (tagNames.includes(el.tagName.toLowerCase())) {
+          return el;
+        }
+      }
+      node = node.parentNode;
+    }
+    return null;
+  }
+
+  function refreshFormatState() {
+    if (!editorEl) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !sel.anchorNode || !editorEl.contains(sel.anchorNode)) {
+      fmtActive = {
+        heading: false,
+        bold: false,
+        italic: false,
+        bullet: false,
+        checklist: false
+      };
+      return;
+    }
+    const li = findAncestorInEditor(['li']);
+    const isTask = Boolean(li && li.querySelector(':scope > input[type="checkbox"]'));
+    fmtActive = {
+      heading: Boolean(findAncestorInEditor(['h1', 'h2', 'h3'])),
+      bold: document.queryCommandState('bold'),
+      italic: document.queryCommandState('italic'),
+      bullet: Boolean(li && !isTask && li.closest('ul')),
+      checklist: isTask
+    };
+  }
+
+  function ensureEditorFocused() {
+    if (!editorEl || note.deleted) return false;
+    editorEl.focus();
+    const sel = window.getSelection();
+    if (sel && (sel.rangeCount === 0 || !editorEl.contains(sel.anchorNode))) {
+      const range = document.createRange();
+      range.selectNodeContents(editorEl);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    return true;
+  }
+
+  function placeCaretAtEnd(el: HTMLElement) {
+    const sel = window.getSelection();
+    if (!sel) return;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  function createTaskLi(initialText = ''): HTMLLIElement {
+    const li = document.createElement('li');
+    li.className = 'task-item';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'md-task-checkbox';
+    cb.setAttribute('contenteditable', 'false');
+    li.appendChild(cb);
+    li.appendChild(document.createTextNode(initialText ? ` ${initialText}` : '\u00a0'));
+    return li;
+  }
+
+  function toggleBold() {
+    if (!ensureEditorFocused()) return;
+    document.execCommand('bold');
+    syncFromEditor();
+  }
+
+  function toggleItalic() {
+    if (!ensureEditorFocused()) return;
+    document.execCommand('italic');
+    syncFromEditor();
+  }
+
+  function toggleHeading() {
+    if (!ensureEditorFocused()) return;
+    const existing = findAncestorInEditor(['h1', 'h2', 'h3']);
+    document.execCommand('formatBlock', false, existing ? 'P' : 'H2');
+    syncFromEditor();
+  }
+
+  function toggleBulletList() {
+    if (!ensureEditorFocused()) return;
+    const taskLi = findAncestorInEditor(['li']);
+    if (taskLi && taskLi.querySelector(':scope > input[type="checkbox"]')) {
+      taskLi.querySelector(':scope > input[type="checkbox"]')?.remove();
+      taskLi.classList.remove('task-item', 'task-done');
+      taskLi.closest('ul')?.classList.remove('task-list');
+      syncFromEditor();
+      return;
+    }
+    document.execCommand('insertUnorderedList');
+    syncFromEditor();
+  }
+
+  function toggleChecklist() {
+    if (!ensureEditorFocused() || !editorEl) return;
+
+    const existingLi = findAncestorInEditor(['li']);
+    if (existingLi) {
+      const cb = existingLi.querySelector(':scope > input[type="checkbox"]');
+      if (cb) {
+        // Convert task item back to regular paragraph
+        cb.remove();
+        const p = document.createElement('p');
+        p.innerHTML = existingLi.innerHTML.replace(/^(&nbsp;|\s)+/, '') || '<br>';
+        const ul = existingLi.parentElement;
+        if (ul && ul.children.length === 1) {
+          ul.replaceWith(p);
+        } else {
+          existingLi.remove();
+          ul?.after(p);
+        }
+        placeCaretAtEnd(p);
+        syncFromEditor();
+        return;
+      } else {
+        // Convert normal list item into task item
+        const newCb = document.createElement('input');
+        newCb.type = 'checkbox';
+        newCb.className = 'md-task-checkbox';
+        newCb.setAttribute('contenteditable', 'false');
+        existingLi.classList.add('task-item');
+        existingLi.closest('ul')?.classList.add('task-list');
+        existingLi.prepend(document.createTextNode(' '));
+        existingLi.prepend(newCb);
+        placeCaretAtEnd(existingLi);
+        syncFromEditor();
+        return;
+      }
+    }
+
+    const block = findAncestorInEditor(['p', 'div', 'h1', 'h2', 'h3', 'blockquote']);
+    const text = block ? (block.textContent ?? '').trim() : '';
+    const ul = document.createElement('ul');
+    ul.className = 'task-list';
+    const li = createTaskLi(text);
+    ul.appendChild(li);
+
+    if (block && block !== editorEl) {
+      block.replaceWith(ul);
+    } else {
+      editorEl.appendChild(ul);
+    }
+    placeCaretAtEnd(li);
+    syncFromEditor();
+  }
+
+  function handleUndo() {
+    if (!ensureEditorFocused()) return;
+    document.execCommand('undo');
+    syncFromEditor();
+  }
+
+  function handleRedo() {
+    if (!ensureEditorFocused()) return;
+    document.execCommand('redo');
+    syncFromEditor();
+  }
 
   function toggleReminderPicker() {
     showReminderPicker = !showReminderPicker;
@@ -261,17 +611,9 @@
     }
 
     e.preventDefault();
-    if (!textareaEl) return;
-    const el = textareaEl;
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    const next = note.content.slice(0, start) + cleanText + note.content.slice(end);
-    onUpdateContent(next);
-    queueMicrotask(() => {
-      el.focus();
-      const caret = start + cleanText.length;
-      el.setSelectionRange(caret, caret);
-    });
+    if (!ensureEditorFocused()) return;
+    document.execCommand('insertText', false, cleanText);
+    syncFromEditor();
   }
 
   function handlePrintNote() {
@@ -356,15 +698,6 @@
     }
   }
 
-  const effectiveMode = $derived<EditorViewMode>(
-    mode === 'split' && !canSplit ? 'write' : mode
-  );
-
-  const renderedHtml = $derived(
-    effectiveMode === 'preview' || effectiveMode === 'split'
-      ? renderMarkdown(note.content)
-      : ''
-  );
   const printHtml = $derived(renderMarkdown(note.content));
   const printDate = $derived(
     new Intl.DateTimeFormat('sk-SK', {
@@ -373,7 +706,15 @@
     }).format(new Date(note.updated_at))
   );
 
-  const stats = $derived(countWords(note.content));
+  const plainForStats = $derived(
+    note.content
+      .replace(/```[\s\S]*?```/g, (m) => m.replace(/```/g, ''))
+      .replace(/^\s*#{1,6}\s+/gm, '')
+      .replace(/^\s*[-*+]\s+\[[ xX]\]\s+/gm, '')
+      .replace(/^\s*[-*+>]\s+/gm, '')
+      .replace(/[*_`~]/g, '')
+  );
+  const stats = $derived(countWords(plainForStats));
 
   const tagSuggestions = $derived(
     availableTags.filter((t) => !note.tags.includes(t))
@@ -406,87 +747,77 @@
     }
   }
 
-  function applyWrap(before: string, after = before, placeholder = 'text') {
-    if (!textareaEl || note.deleted) return;
-    const el = textareaEl;
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    const value = note.content;
-    const selected = value.slice(start, end) || placeholder;
-    const next = value.slice(0, start) + before + selected + after + value.slice(end);
-    onUpdateContent(next);
-    queueMicrotask(() => {
-      el.focus();
-      el.setSelectionRange(start + before.length, start + before.length + selected.length);
-    });
-  }
-
-  function applyLinePrefix(prefix: string) {
-    if (!textareaEl || note.deleted) return;
-    const el = textareaEl;
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    const value = note.content;
-    const lineStart = value.lastIndexOf('\n', start - 1) + 1;
-    const lineEndIdx = value.indexOf('\n', end);
-    const lineEnd = lineEndIdx === -1 ? value.length : lineEndIdx;
-    const block = value.slice(lineStart, lineEnd);
-    const updated = block
-      .split('\n')
-      .map((line) => (line.startsWith(prefix) ? line.slice(prefix.length) : prefix + line))
-      .join('\n');
-    const next = value.slice(0, lineStart) + updated + value.slice(lineEnd);
-    onUpdateContent(next);
-    queueMicrotask(() => {
-      el.focus();
-      el.setSelectionRange(lineStart, lineStart + updated.length);
-    });
-  }
-
   function handleEditorKeydown(e: KeyboardEvent) {
     if (note.deleted) return;
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
       const k = e.key.toLowerCase();
       if (k === 'b') {
         e.preventDefault();
-        applyWrap('**', '**', 'tučný text');
+        toggleBold();
       } else if (k === 'i') {
         e.preventDefault();
-        applyWrap('*', '*', 'kurzíva');
+        toggleItalic();
       }
-    } else if (e.key === 'Tab' && textareaEl) {
-      e.preventDefault();
-      const el = textareaEl;
-      const start = el.selectionStart;
-      const end = el.selectionEnd;
-      const next = note.content.slice(0, start) + '  ' + note.content.slice(end);
-      onUpdateContent(next);
-      queueMicrotask(() => {
-        el.setSelectionRange(start + 2, start + 2);
-      });
+      return;
+    }
+
+    // Smart Enter inside a checklist item: create next unchecked item or exit list when empty
+    if (e.key === 'Enter' && !e.shiftKey) {
+      const li = findAncestorInEditor(['li']);
+      if (li && li.querySelector(':scope > input[type="checkbox"]')) {
+        e.preventDefault();
+        const text = (li.textContent ?? '').replace(/\u00a0/g, '').trim();
+        if (!text) {
+          const ul = li.parentElement;
+          const p = document.createElement('p');
+          p.innerHTML = '<br>';
+          if (ul && ul.children.length === 1) {
+            ul.replaceWith(p);
+          } else {
+            li.remove();
+            ul?.after(p);
+          }
+          placeCaretAtEnd(p);
+        } else {
+          const nextLi = createTaskLi('');
+          li.after(nextLi);
+          placeCaretAtEnd(nextLi);
+        }
+        syncFromEditor();
+      }
     }
   }
 
-  function handlePreviewClick(e: MouseEvent) {
+  function handleEditorClick(e: MouseEvent) {
     const target = e.target as HTMLElement | null;
     if (!target) return;
 
-    // Interactive Markdown checklist toggle
     if (target instanceof HTMLInputElement && target.classList.contains('md-task-checkbox')) {
       if (note.deleted) {
         e.preventDefault();
         return;
       }
-      const idx = Number(target.dataset.taskIndex);
-      if (!Number.isNaN(idx)) {
-        const updated = toggleCheckboxInMarkdown(note.content, idx);
-        onUpdateContent(updated);
+      if (target.checked) {
+        target.setAttribute('checked', '');
+        target.closest('li')?.classList.add('task-done');
+      } else {
+        target.removeAttribute('checked');
+        target.closest('li')?.classList.remove('task-done');
       }
+      syncFromEditor();
       return;
     }
 
-    // Open links externally via Tauri opener
     const anchor = target.closest('a');
+    if (anchor && anchor.href && (e.ctrlKey || e.metaKey || note.deleted)) {
+      e.preventDefault();
+      openExternalUrl(anchor.href).catch(() => {});
+    }
+  }
+
+  function handleAiPreviewClick(e: MouseEvent) {
+    const target = e.target as HTMLElement | null;
+    const anchor = target?.closest('a');
     if (anchor && anchor.href) {
       e.preventDefault();
       openExternalUrl(anchor.href).catch(() => {});
@@ -534,13 +865,61 @@
         {#if !note.deleted}
           <button
             type="button"
+            class="head-btn mic-btn"
+            class:recording={isRecording}
+            class:transcribing={isTranscribing}
+            disabled={isTranscribing}
+            onmousedown={(e) => e.preventDefault()}
+            onclick={() => void handleToggleDictation()}
+            title={isRecording
+              ? 'Zastaviť nahrávanie a prepísať lokálnym Whisperom'
+              : 'Diktovať hlasom (lokálny offline Whisper)'}
+            aria-label={isRecording ? 'Zastaviť diktovanie' : 'Diktovať hlasom'}
+          >
+            {#if isRecording}
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+                <rect x="6" y="6" width="12" height="12" rx="2.5" />
+              </svg>
+            {:else}
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor">
+                <path d="M12 2a3.5 3.5 0 0 0-3.5 3.5v6a3.5 3.5 0 1 0 7 0v-6A3.5 3.5 0 0 0 12 2Z" />
+                <path d="M6.5 11.5a1 1 0 1 0-2 0 7.5 7.5 0 0 0 6.5 7.43V21H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.07a7.5 7.5 0 0 0 6.5-7.43 1 1 0 1 0-2 0 5.5 5.5 0 1 1-11 0Z" />
+              </svg>
+            {/if}
+          </button>
+          {#if isTtsSupported()}
+            <button
+              type="button"
+              class="head-btn speak-btn"
+              class:speaking={isSpeaking}
+              onmousedown={(e) => e.preventDefault()}
+              onclick={handleToggleSpeak}
+              title={isSpeaking
+                ? 'Zastaviť čítanie nahlas'
+                : 'Prečítať poznámku (alebo označený text) nahlas'}
+              aria-label={isSpeaking ? 'Zastaviť čítanie' : 'Prečítať nahlas'}
+            >
+              {#if isSpeaking}
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+                  <rect x="6" y="6" width="12" height="12" rx="2.5" />
+                </svg>
+              {:else}
+                <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor">
+                  <path d="M11 4.7a1 1 0 0 0-1.64-.77L5.3 7.5H3a1.5 1.5 0 0 0-1.5 1.5v6A1.5 1.5 0 0 0 3 16.5h2.3l4.06 3.57A1 1 0 0 0 11 19.3V4.7Z" />
+                  <path d="M14.7 8.4a1 1 0 0 1 1.4 0 5.1 5.1 0 0 1 0 7.2 1 1 0 1 1-1.4-1.42 3.1 3.1 0 0 0 0-4.36 1 1 0 0 1 0-1.42Zm3-2.9a1 1 0 0 1 1.4 0 9.1 9.1 0 0 1 0 13 1 1 0 0 1-1.4-1.42 7.1 7.1 0 0 0 0-10.16 1 1 0 0 1 0-1.42Z" />
+                </svg>
+              {/if}
+            </button>
+          {/if}
+          <button
+            type="button"
             class="head-btn"
             disabled={attachBusy}
             onclick={() => fileInputEl?.click()}
             title="Priložiť fotku alebo súbor (funguje aj Ctrl+V / potiahnutie)"
             aria-label="Priložiť prílohu"
           >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
               <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
             </svg>
           </button>
@@ -552,12 +931,8 @@
             title="Vybrať vlastnú farbu pozadia poznámky"
             aria-label="Farba poznámky"
           >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="13.5" cy="6.5" r="0.9" fill="currentColor" />
-              <circle cx="17.5" cy="10.5" r="0.9" fill="currentColor" />
-              <circle cx="8.5" cy="7.5" r="0.9" fill="currentColor" />
-              <circle cx="6.5" cy="12.5" r="0.9" fill="currentColor" />
-              <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z" />
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor">
+              <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10c1.38 0 2.5-1.12 2.5-2.5 0-.64-.24-1.23-.64-1.67-.38-.42-.61-.96-.61-1.58 0-1.24 1.01-2.25 2.25-2.25h2.25c2.9 0 5.25-2.35 5.25-5.25C23 5.24 17.97 2 12 2ZM6.75 11.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm3.25-4a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm4.75 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm3.5 4a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z" />
             </svg>
           </button>
           {#if activeHexColor}
@@ -568,7 +943,10 @@
               title="Zrušiť farbu pozadia"
               aria-label="Zrušiť farbu"
             >
-              ↺
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                <path d="M3 3v5h5" />
+              </svg>
             </button>
           {/if}
           <button
@@ -582,24 +960,25 @@
               : 'Nastaviť pripomienku (dátum a čas)'}
             aria-label="Pripomienka"
           >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill={note.reminder_at ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-              <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor">
+              <path d="M12 2a2 2 0 0 0-2 2v.29A6.99 6.99 0 0 0 5 11v4.29l-1.71 1.7A1 1 0 0 0 4 19h16a1 1 0 0 0 .71-1.71L19 15.29V11a6.99 6.99 0 0 0-5-6.71V4a2 2 0 0 0-2-2Zm-2.5 18a2.5 2.5 0 0 0 5 0h-5Z" />
             </svg>
           </button>
-          <button
-            type="button"
-            class="head-btn"
-            onclick={handlePrintNote}
-            title="Vytlačiť poznámku (Ctrl+P)"
-            aria-label="Vytlačiť poznámku"
-          >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="6 9 6 2 18 2 18 9" />
-              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
-              <rect x="6" y="14" width="12" height="8" />
-            </svg>
-          </button>
+          {#if isDesktop}
+            <button
+              type="button"
+              class="head-btn"
+              onclick={handlePrintNote}
+              title="Vytlačiť poznámku (Ctrl+P)"
+              aria-label="Vytlačiť poznámku"
+            >
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 9V3h12v6" />
+                <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+                <rect x="6" y="14" width="12" height="7" rx="1" />
+              </svg>
+            </button>
+          {/if}
           <button
             type="button"
             class="head-btn"
@@ -608,13 +987,37 @@
             title={note.pinned ? 'Odopnúť poznámku' : 'Pripnúť navrch'}
             aria-label={note.pinned ? 'Odopnúť poznámku' : 'Pripnúť navrch'}
           >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill={note.pinned ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+            <svg viewBox="0 0 24 24" width="21" height="21" fill={note.pinned ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2.5 15.1 8.6 21.8 9.6 16.9 14.3 18.1 21 12 17.8 5.9 21 7.1 14.3 2.2 9.6 8.9 8.6 12 2.5" />
             </svg>
           </button>
+          <button
+            type="button"
+            class="head-btn secret-btn"
+            class:is-secret={Boolean(note.secret)}
+            onclick={onToggleSecret}
+            title={note.secret
+              ? 'Tajná poznámka (AI nemá prístup) — klikni pre vypnutie'
+              : 'Označiť ako Tajnú (AI k tejto poznámke nebude mať prístup)'}
+            aria-label={note.secret ? 'Vypnúť režim Tajné' : 'Označiť ako Tajné'}
+          >
+            {#if note.secret}
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor">
+                <path fill-rule="evenodd" clip-rule="evenodd" d="M7 10V7.5a5 5 0 0 1 10 0V10h1.5A2.5 2.5 0 0 1 21 12.5v7A2.5 2.5 0 0 1 18.5 22h-13A2.5 2.5 0 0 1 3 19.5v-7A2.5 2.5 0 0 1 5.5 10H7Zm2.2 0h5.6V7.5a2.8 2.8 0 1 0-5.6 0V10Zm2.8 4a1.5 1.5 0 0 0-.9 2.7V18a.9.9 0 1 0 1.8 0v-1.3A1.5 1.5 0 0 0 12 14Z" />
+              </svg>
+            {:else}
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="11" width="16" height="10" rx="2.2" />
+                <path d="M8 11V7.5a4 4 0 0 1 7.6-1.7" />
+              </svg>
+            {/if}
+          </button>
           <button type="button" class="head-btn danger" onclick={onDelete} title="Presunúť do koša" aria-label="Presunúť do koša">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 6h18" />
+              <path d="M8 6V4a1.5 1.5 0 0 1 1.5-1.5h5A1.5 1.5 0 0 1 16 4v2" />
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+              <path d="M10 11v6M14 11v6" />
             </svg>
           </button>
         {/if}
@@ -623,24 +1026,25 @@
       <div class="font-size-bar" title="Veľkosť písma v poznámke">
         <button
           type="button"
-          class="fs-btn"
+          class="head-btn fs-btn fs-small"
           disabled={fontSize <= MIN_FONT_SIZE}
+          onmousedown={(e) => e.preventDefault()}
           onclick={() => onChangeFontSize(fontSize - 1)}
           title="Zmenšiť písmo"
           aria-label="Zmenšiť písmo"
         >
-          A−
+          A
         </button>
-        <span class="fs-val">{fontSize}</span>
         <button
           type="button"
-          class="fs-btn"
+          class="head-btn fs-btn fs-large"
           disabled={fontSize >= MAX_FONT_SIZE}
+          onmousedown={(e) => e.preventDefault()}
           onclick={() => onChangeFontSize(fontSize + 1)}
           title="Zväčšiť písmo"
           aria-label="Zväčšiť písmo"
         >
-          A+
+          A
         </button>
       </div>
     </div>
@@ -718,7 +1122,11 @@
           onclick={() => playReminderChime()}
           title="Vyskúšať zvuk pripomienky"
         >
-          🔊 Test
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
+            <path d="M11 4.7a1 1 0 0 0-1.64-.77L5.3 7.5H3a1.5 1.5 0 0 0-1.5 1.5v6A1.5 1.5 0 0 0 3 16.5h2.3l4.06 3.57A1 1 0 0 0 11 19.3V4.7Z" />
+            <path d="M14.7 8.4a1 1 0 0 1 1.4 0 5.1 5.1 0 0 1 0 7.2 1 1 0 1 1-1.4-1.42 3.1 3.1 0 0 0 0-4.36 1 1 0 0 1 0-1.42Z" />
+          </svg>
+          <span>Test</span>
         </button>
         {#if note.reminder_at}
           <button
@@ -739,7 +1147,10 @@
         class:ringing={isRinging}
         onclick={toggleReminderPicker}
       >
-        🔔 {formatReminderTime(note.reminder_at)}
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
+          <path d="M12 2a2 2 0 0 0-2 2v.29A6.99 6.99 0 0 0 5 11v4.29l-1.71 1.7A1 1 0 0 0 4 19h16a1 1 0 0 0 .71-1.71L19 15.29V11a6.99 6.99 0 0 0-5-6.71V4a2 2 0 0 0-2-2Zm-2.5 18a2.5 2.5 0 0 0 5 0h-5Z" />
+        </svg>
+        <span>{formatReminderTime(note.reminder_at)}</span>
       </button>
       <button
         type="button"
@@ -749,6 +1160,17 @@
       >
         ×
       </button>
+    </div>
+  {/if}
+
+  {#if note.secret && !note.deleted}
+    <div class="secret-pill-row">
+      <span class="secret-pill">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
+          <path fill-rule="evenodd" clip-rule="evenodd" d="M7 10V7.5a5 5 0 0 1 10 0V10h1.5A2.5 2.5 0 0 1 21 12.5v7A2.5 2.5 0 0 1 18.5 22h-13A2.5 2.5 0 0 1 3 19.5v-7A2.5 2.5 0 0 1 5.5 10H7Zm2.2 0h5.6V7.5a2.8 2.8 0 1 0-5.6 0V10Z" />
+        </svg>
+        <span>Tajná poznámka · AI k nej nemá prístup</span>
+      </span>
     </div>
   {/if}
 
@@ -787,47 +1209,140 @@
     {/if}
   </div>
 
-  <div class="toolbar">
-    <div class="mode-tabs" role="tablist">
-      <button
-        class="mode-tab"
-        class:active={effectiveMode === 'write'}
-        onclick={() => onModeChange('write')}
-      >
-        Písať
-      </button>
-      <button
-        class="mode-tab"
-        class:active={effectiveMode === 'preview'}
-        onclick={() => onModeChange('preview')}
-      >
-        Náhľad
-      </button>
-      {#if canSplit}
+  {#if !note.deleted}
+    <div class="toolbar">
+      <div class="fmt-tools">
         <button
-          class="mode-tab"
-          class:active={effectiveMode === 'split'}
-          onclick={() => onModeChange('split')}
+          type="button"
+          class="fmt-btn"
+          class:active={fmtActive.heading}
+          onmousedown={(e) => e.preventDefault()}
+          onclick={toggleHeading}
+          title="Nadpis"
+          aria-label="Nadpis"
         >
-          Rozdelene
+          <span class="fmt-glyph">H</span>
         </button>
+        <button
+          type="button"
+          class="fmt-btn"
+          class:active={fmtActive.bold}
+          onmousedown={(e) => e.preventDefault()}
+          onclick={toggleBold}
+          title="Tučné (Ctrl+B)"
+          aria-label="Tučné"
+        >
+          <span class="fmt-glyph bold">B</span>
+        </button>
+        <button
+          type="button"
+          class="fmt-btn"
+          class:active={fmtActive.italic}
+          onmousedown={(e) => e.preventDefault()}
+          onclick={toggleItalic}
+          title="Kurzíva (Ctrl+I)"
+          aria-label="Kurzíva"
+        >
+          <span class="fmt-glyph italic">I</span>
+        </button>
+        <span class="fmt-sep" aria-hidden="true"></span>
+        <button
+          type="button"
+          class="fmt-btn"
+          class:active={fmtActive.bullet}
+          onmousedown={(e) => e.preventDefault()}
+          onclick={toggleBulletList}
+          title="Odrážkový zoznam"
+          aria-label="Zoznam"
+        >
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor">
+            <circle cx="12" cy="12" r="3.4" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="fmt-btn"
+          class:active={fmtActive.checklist}
+          onmousedown={(e) => e.preventDefault()}
+          onclick={toggleChecklist}
+          title="Úloha (zaškrtávacie políčko)"
+          aria-label="Úloha"
+        >
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3.5" y="3.5" width="17" height="17" rx="3" />
+            <path d="m8 12.2 2.8 2.8 5.6-6" />
+          </svg>
+        </button>
+        <span class="fmt-sep" aria-hidden="true"></span>
+        <button
+          type="button"
+          class="fmt-btn"
+          onmousedown={(e) => e.preventDefault()}
+          onclick={handleUndo}
+          title="Späť (Ctrl+Z)"
+          aria-label="Späť"
+        >
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 14 4 9l5-5" />
+            <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="fmt-btn"
+          onmousedown={(e) => e.preventDefault()}
+          onclick={handleRedo}
+          title="Znova (Ctrl+Y)"
+          aria-label="Znova"
+        >
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m15 14 5-5-5-5" />
+            <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  {/if}
+
+  {#if isRecording || isTranscribing || voiceError}
+    <div class="voice-bar" class:error={Boolean(voiceError)}>
+      {#if isRecording}
+        <span class="rec-dot"></span>
+        <span class="voice-text">Nahrávam… <strong>{formatRecTime(recSeconds)}</strong></span>
+        <div class="level-track" aria-hidden="true">
+          <div class="level-fill" style="width: {Math.max(8, Math.round(recLevel * 100))}%"></div>
+        </div>
+        <button
+          type="button"
+          class="voice-btn primary"
+          onclick={() => void handleToggleDictation()}
+        >
+          Prepísať
+        </button>
+        <button type="button" class="voice-btn" onclick={handleCancelDictation}>
+          Zrušiť
+        </button>
+      {:else if isTranscribing}
+        <span class="voice-text">
+          {#if whisperProgress.phase === 'downloading'}
+            Sťahujem lokálny Whisper model… <strong>{whisperProgress.progress} %</strong>
+          {:else}
+            Prepisujem reč lokálne (Whisper)…
+          {/if}
+        </span>
+        {#if whisperProgress.phase === 'downloading'}
+          <div class="level-track">
+            <div class="level-fill accent" style="width: {whisperProgress.progress}%"></div>
+          </div>
+        {/if}
+      {:else if voiceError}
+        <span class="voice-text">{voiceError}</span>
+        <button type="button" class="ai-dismiss" onclick={() => (voiceError = null)}>×</button>
       {/if}
     </div>
+  {/if}
 
-    {#if !note.deleted && (effectiveMode === 'write' || effectiveMode === 'split')}
-      <div class="fmt-tools">
-        <button class="fmt-btn" onclick={() => applyLinePrefix('## ')} title="Nadpis">H</button>
-        <button class="fmt-btn" onclick={() => applyWrap('**', '**', 'tučné')} title="Tučné (Ctrl+B)"><b>B</b></button>
-        <button class="fmt-btn" onclick={() => applyWrap('*', '*', 'kurzíva')} title="Kurzíva (Ctrl+I)"><i>I</i></button>
-        <button class="fmt-btn" onclick={() => applyLinePrefix('- ')} title="Zoznam">•</button>
-        <button class="fmt-btn" onclick={() => applyLinePrefix('- [ ] ')} title="Úloha">☑</button>
-        <button class="fmt-btn" onclick={() => applyWrap('`', '`', 'kód')} title="Kód">&lt;/&gt;</button>
-        <button class="fmt-btn" onclick={() => applyLinePrefix('> ')} title="Citácia">”</button>
-      </div>
-    {/if}
-  </div>
-
-  {#if aiActive && !note.deleted}
+  {#if aiActive && !note.deleted && !note.secret}
     <div class="ai-bar">
       <div class="ai-actions-row">
         <span class="ai-label">✦ AI</span>
@@ -913,7 +1428,7 @@
           </div>
           <!-- svelte-ignore a11y_click_events_have_key_events -->
           <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div class="ai-result-body markdown-body" onclick={handlePreviewClick}>
+          <div class="ai-result-body markdown-body" onclick={handleAiPreviewClick}>
             {@html renderMarkdown(aiResult.text)}
           </div>
           <div class="ai-result-actions">
@@ -944,29 +1459,26 @@
     </div>
   {/if}
 
-  <div class="editor-body" class:split={effectiveMode === 'split'}>
-    {#if effectiveMode === 'write' || effectiveMode === 'split'}
-      <textarea
-        bind:this={textareaEl}
-        class="md-textarea"
-        wrap="soft"
-        placeholder="Píš v Markdowne…"
-        value={note.content}
-        disabled={note.deleted}
-        oninput={(e) => onUpdateContent(e.currentTarget.value)}
-        onkeydown={handleEditorKeydown}
-        onpaste={handleEditorPaste}
-        spellcheck="true"
-      ></textarea>
-    {/if}
-
-    {#if effectiveMode === 'preview' || effectiveMode === 'split'}
-      <!-- svelte-ignore a11y_click_events_have_key_events -->
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="md-preview markdown-body" onclick={handlePreviewClick}>
-        {@html renderedHtml}
-      </div>
-    {/if}
+  <div class="editor-body">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      bind:this={editorEl}
+      class="wysiwyg-editor markdown-body"
+      contenteditable={!note.deleted}
+      tabindex={note.deleted ? -1 : 0}
+      role="textbox"
+      aria-multiline="true"
+      aria-label="Obsah poznámky"
+      data-placeholder="Začni písať poznámku…"
+      spellcheck="true"
+      oninput={syncFromEditor}
+      onkeyup={refreshFormatState}
+      onmouseup={refreshFormatState}
+      onfocus={refreshFormatState}
+      onkeydown={handleEditorKeydown}
+      onpaste={handleEditorPaste}
+      onclick={handleEditorClick}
+    ></div>
   </div>
 
   {#if attachBusy || attachError || attachments.length > 0}
@@ -1019,7 +1531,12 @@
                 onclick={() => downloadAttachment(file)}
                 title="Stiahnuť {file.name}"
               >
-                <span class="file-icon">📄</span>
+                <span class="file-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <polyline points="14 2 14 8 20 8" />
+                  </svg>
+                </span>
                 <span class="file-name">{file.name}</span>
                 <span class="file-size">{formatFileSize(file.size)}</span>
               </button>
@@ -1361,27 +1878,27 @@
 
   .editor-pane.has-tint .title-input,
   .editor-pane.has-tint .tag-input,
-  .editor-pane.has-tint .md-textarea,
-  .editor-pane.has-tint .md-preview {
+  .editor-pane.has-tint .wysiwyg-editor {
     background: transparent;
     color: var(--note-fg);
   }
 
   .editor-pane.has-tint .title-input::placeholder,
   .editor-pane.has-tint .tag-input::placeholder,
-  .editor-pane.has-tint .md-textarea::placeholder {
+  .editor-pane.has-tint .wysiwyg-editor:empty::before {
     color: var(--note-muted);
   }
 
-  .editor-pane.has-tint .head-btn,
-  .editor-pane.has-tint .fs-btn,
-  .editor-pane.has-tint .fs-val {
+  .editor-pane.has-tint .head-btn {
     color: var(--note-fg);
   }
 
-  .editor-pane.has-tint .font-size-bar {
-    background: rgba(0, 0, 0, 0.08);
-    border-color: rgba(0, 0, 0, 0.14);
+  .editor-pane.has-tint .toolbar,
+  .editor-pane.has-tint .status-bar,
+  .editor-pane.has-tint .voice-bar,
+  .editor-pane.has-tint .attachments-tray,
+  .editor-pane.has-tint .reminder-bar {
+    background: var(--bg-subtle);
   }
 
   .palette-btn.has-color {
@@ -1453,6 +1970,9 @@
   }
 
   .rem-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     padding: 2px 8px;
     border-radius: 999px;
     font-size: 11.5px;
@@ -1481,11 +2001,14 @@
   }
 
   .active-reminder-pill {
-    padding: 2px 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
     border-radius: 999px;
     font-size: 11.5px;
     font-weight: 600;
-    background: rgba(217, 119, 6, 0.14);
+    background: var(--bg-subtle);
     color: var(--pin);
   }
 
@@ -1618,6 +2141,112 @@
     color: var(--pin);
   }
 
+  .head-btn.secret-btn.is-secret {
+    color: var(--accent-text);
+    background: var(--accent-soft);
+  }
+
+  .head-btn.mic-btn.recording {
+    background: var(--danger);
+    color: #ffffff;
+    animation: gentle-pulse 1s ease-in-out infinite;
+  }
+
+  .head-btn.mic-btn.transcribing {
+    color: var(--accent-text);
+    background: var(--accent-soft);
+    cursor: wait;
+  }
+
+  .head-btn.speak-btn.speaking {
+    background: var(--accent);
+    color: #ffffff;
+  }
+
+  .voice-bar {
+    padding: 7px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-app);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--text-primary);
+    flex-shrink: 0;
+  }
+
+  .voice-bar.error {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  .rec-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 999px;
+    background: var(--danger);
+    flex-shrink: 0;
+    animation: gentle-pulse 0.9s ease-in-out infinite;
+  }
+
+  .voice-text {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .level-track {
+    width: 68px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .level-fill {
+    height: 100%;
+    background: var(--danger);
+    transition: width 0.08s linear;
+  }
+
+  .level-fill.accent {
+    background: var(--accent);
+  }
+
+  .voice-btn {
+    padding: 4px 9px;
+    border-radius: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+    flex-shrink: 0;
+  }
+
+  .voice-btn.primary {
+    background: var(--accent);
+    border-color: transparent;
+    color: #ffffff;
+  }
+
+  .secret-pill-row {
+    padding: 0 12px 4px;
+    flex-shrink: 0;
+  }
+
+  .secret-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
   .head-btn.danger:hover {
     background: var(--danger-soft);
     color: var(--danger);
@@ -1627,42 +2256,25 @@
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    padding: 2px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-subtle);
-    border: 1px solid var(--border);
     flex-shrink: 0;
   }
 
   .fs-btn {
-    min-width: 30px;
-    height: 28px;
-    padding: 0 6px;
-    border-radius: 4px;
-    font-size: 12.5px;
-    font-weight: 700;
-    color: var(--text-primary);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
+    font-weight: 800;
+    line-height: 1;
   }
 
-  .fs-btn:hover:not(:disabled) {
-    background: var(--bg-hover);
+  .fs-small {
+    font-size: 13px;
+  }
+
+  .fs-large {
+    font-size: 21px;
   }
 
   .fs-btn:disabled {
     opacity: 0.35;
     cursor: not-allowed;
-  }
-
-  .fs-val {
-    min-width: 22px;
-    text-align: center;
-    font-size: 12px;
-    font-weight: 650;
-    color: var(--text-secondary);
-    font-variant-numeric: tabular-nums;
   }
 
   .tags-row {
@@ -1721,7 +2333,6 @@
   .toolbar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 8px;
     padding: 5px 10px;
     border-top: 1px solid var(--border);
@@ -1731,54 +2342,55 @@
     flex-wrap: wrap;
   }
 
-  .mode-tabs {
-    display: inline-flex;
-    background: var(--bg-subtle);
-    padding: 2px;
-    border-radius: var(--radius-sm);
-    gap: 2px;
-  }
-
-  .mode-tab {
-    padding: 4px 11px;
-    font-size: 13px;
-    font-weight: 600;
-    border-radius: 4px;
-    color: var(--text-secondary);
-  }
-
-  .mode-tab:hover {
-    color: var(--text-primary);
-  }
-
-  .mode-tab.active {
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    box-shadow: var(--shadow-sm);
-  }
-
   .fmt-tools {
     display: flex;
     align-items: center;
-    gap: 3px;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .fmt-sep {
+    width: 1px;
+    height: 18px;
+    margin: 0 3px;
+    background: var(--border-strong);
   }
 
   .fmt-btn {
-    height: 30px;
-    min-width: 30px;
+    height: 32px;
+    min-width: 32px;
     padding: 0 7px;
-    border-radius: 5px;
+    border-radius: 6px;
     font-size: 13.5px;
     font-weight: 650;
     color: var(--text-primary);
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    transition: background-color 0.12s ease, color 0.12s ease;
   }
 
   .fmt-btn:hover {
     background: var(--bg-hover);
     color: var(--text-primary);
+  }
+
+  .fmt-btn.active {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
+  .fmt-glyph {
+    font-size: 15px;
+    font-weight: 800;
+    line-height: 1;
+  }
+
+  .fmt-glyph.italic {
+    font-family: Georgia, 'Times New Roman', serif;
+    font-style: italic;
+    font-weight: 700;
+    font-size: 16px;
   }
 
   .editor-body {
@@ -1788,49 +2400,27 @@
     overflow: hidden;
   }
 
-  .editor-body.split .md-textarea {
-    width: 50%;
-    border-right: 1px solid var(--border);
-  }
-
-  .editor-body.split .md-preview {
-    width: 50%;
-  }
-
-  .md-textarea {
+  .wysiwyg-editor {
     width: 100%;
     height: 100%;
-    border: none;
-    resize: none;
-    padding: 12px 14px;
+    padding: 14px 16px;
+    overflow-y: auto;
+    overflow-x: hidden;
     background: var(--bg-surface);
     color: var(--text-primary);
     font-family: var(--font-sans);
     font-size: var(--note-font-size, 16px);
     line-height: 1.62;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    word-break: break-word;
-    user-select: text;
-    overflow-y: auto;
-    overflow-x: hidden;
-  }
-
-  .md-textarea:focus {
     outline: none;
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
   }
 
-  .md-textarea::placeholder {
+  .wysiwyg-editor:empty::before {
+    content: attr(data-placeholder);
     color: var(--text-muted);
-    font-family: var(--font-sans);
-  }
-
-  .md-preview {
-    width: 100%;
-    height: 100%;
-    padding: 12px 15px;
-    overflow-y: auto;
-    background: var(--bg-surface);
+    pointer-events: none;
   }
 
   .status-bar {

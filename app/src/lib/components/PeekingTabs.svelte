@@ -27,7 +27,7 @@
       onclick={onOpenAll}
       title={locked ? 'Odomknúť Poznámky (Alt+N)' : 'Otvoriť Poznámky (Alt+N)'}
     >
-      <span>{locked ? '🔒 Poznámky' : 'Poznámky'}</span>
+      <span>{locked ? 'Poznámky (zamknuté)' : 'Poznámky'}</span>
     </button>
   {:else}
     {#each visibleNotes as note (note.id)}
@@ -41,9 +41,9 @@
         class:ringing={isRinging}
         style={customStyle}
         onclick={() => onOpenNote(note.id)}
-        title={isRinging ? `🔔 PRIPOMIENKA: ${label}` : label}
+        title={isRinging ? `PRIPOMIENKA: ${label}` : label}
       >
-        <span>{isRinging ? `🔔 ${label}` : note.pinned ? `★ ${label}` : label}</span>
+        <span>{isRinging ? `! ${label}` : note.pinned ? `★ ${label}` : label}</span>
       </button>
     {/each}
   {/if}

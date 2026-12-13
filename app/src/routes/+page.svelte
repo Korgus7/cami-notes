@@ -4,7 +4,6 @@
   import type {
     AppPrefs,
     DockEdge,
-    EditorViewMode,
     Note,
     PanelState,
     SyncStatus,
@@ -65,6 +64,7 @@
   import type { AiKeyStatus, AiNoteAction, AiSettings } from '$lib/ai/types';
   import { loadAiSettings, saveAiSettings } from '$lib/ai/settings';
   import { getAiKeyStatus, runNoteAiAction } from '$lib/ai/client';
+  import { loadVoiceSettings, saveVoiceSettings, type VoiceSettings } from '$lib/voice/settings';
   import TopBar from '$lib/components/TopBar.svelte';
   import NotesList from '$lib/components/NotesList.svelte';
   import NoteEditor from '$lib/components/NoteEditor.svelte';
@@ -116,10 +116,11 @@
   });
   let aiChatOpen = $state(false);
 
-  // Phase 4: Mobile biometric & desktop autostart state
+  // Phase 4: Mobile biometric, desktop autostart & local voice (Whisper + TTS)
   let biometricAvailable = $state(false);
   let biometricLabel = $state('Odtlačok prsta');
   let autostartEnabled = $state(false);
+  let voiceSettings = $state<VoiceSettings>(loadVoiceSettings());
 
   // Automatic updates (GitHub Releases)
   let appVersion = $state('');
@@ -145,7 +146,6 @@
   const isLocked = $derived(vaultMeta.mode !== 'none' && masterKey === null);
   const aiActive = $derived(aiSettings.enabled && aiKeyStatus[aiSettings.provider]);
   const isWide = $derived(viewportWidth >= 700);
-  const canSplitEditor = $derived(viewportWidth >= 920);
 
   const resolvedTheme = $derived<'dark' | 'light'>(
     prefs.theme === 'system'
@@ -249,6 +249,10 @@
 
   $effect(() => {
     saveAiSettings(aiSettings);
+  });
+
+  $effect(() => {
+    saveVoiceSettings(voiceSettings);
   });
 
   $effect(() => {
@@ -809,6 +813,9 @@
     if (!selectedNote) {
       throw new Error('Nie je vybraná žiadna poznámka.');
     }
+    if (selectedNote.secret) {
+      throw new Error('Táto poznámka je označená ako Tajná — AI k nej nemá prístup.');
+    }
     return runNoteAiAction(aiSettings, selectedNote, action, customInstruction);
   }
 
@@ -878,6 +885,19 @@
     const updated: Note = {
       ...target,
       pinned: !target.pinned,
+      updated_at: Date.now(),
+      dirty: true
+    };
+    notes = notes.map((n) => (n.id === id ? updated : n));
+    await saveImmediately(updated);
+  }
+
+  async function handleToggleSecret(id: string) {
+    const target = notes.find((n) => n.id === id);
+    if (!target || target.deleted) return;
+    const updated: Note = {
+      ...target,
+      secret: !target.secret,
       updated_at: Date.now(),
       dirty: true
     };
@@ -1053,16 +1073,12 @@
     }
   }
 
-  function handleModeChange(mode: EditorViewMode) {
-    prefs = { ...prefs, editorMode: mode };
-  }
-
   function handleContextMenu(e: MouseEvent) {
     const target = e.target as HTMLElement | null;
     if (!target) return;
     // Keep copy/paste context menu only inside editable fields and selectable note preview
     if (
-      target.closest('input, textarea, .markdown-body')
+      target.closest('input, textarea, .wysiwyg-editor, .markdown-body')
     ) {
       return;
     }
@@ -1083,11 +1099,6 @@
           compactView = 'list';
         }
         queueMicrotask(() => searchInputEl?.focus());
-      } else if (key === 'e' && selectedNote) {
-        e.preventDefault();
-        const nextMode: EditorViewMode =
-          prefs.editorMode === 'preview' ? 'write' : 'preview';
-        prefs = { ...prefs, editorMode: nextMode };
       } else if (key === 'l' && vaultMeta.mode !== 'none') {
         e.preventDefault();
         void handleLockVault();
@@ -1403,7 +1414,9 @@
             class="rem-alert-title"
             onclick={() => handleSelectNote(remNote.id)}
           >
-            🔔 {remNote.title.trim() || 'Pripomienka'}
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" style="vertical-align: -2px; margin-right: 5px;" aria-hidden="true">
+              <path d="M12 2a2 2 0 0 0-2 2v.29A6.99 6.99 0 0 0 5 11v4.29l-1.71 1.7A1 1 0 0 0 4 19h16a1 1 0 0 0 .71-1.71L19 15.29V11a6.99 6.99 0 0 0-5-6.71V4a2 2 0 0 0-2-2Zm-2.5 18a2.5 2.5 0 0 0 5 0h-5Z" />
+            </svg>{remNote.title.trim() || 'Pripomienka'}
           </button>
           <div class="rem-alert-actions">
             <button
@@ -1502,9 +1515,9 @@
           {:else if selectedNote}
             <NoteEditor
               note={selectedNote}
-              mode={prefs.editorMode}
-              canSplit={canSplitEditor}
+              isDesktop={panelState.isDesktop}
               fontSize={prefs.fontSize}
+              {voiceSettings}
               availableTags={allTagNames}
               {saveStatus}
               syncBadge={editorSyncBadge}
@@ -1526,9 +1539,9 @@
                 }
                 updateSelectedNote({ reminder_at }, true);
               }}
-              onModeChange={handleModeChange}
               onChangeFontSize={handleChangeFontSize}
               onTogglePin={() => void handleTogglePin(selectedNote.id)}
+              onToggleSecret={() => void handleToggleSecret(selectedNote.id)}
               onDelete={() => void handleSoftDelete(selectedNote.id)}
               onRestore={() => void handleRestoreNote(selectedNote.id)}
               onPermanentDelete={() => void handlePermanentDelete(selectedNote.id)}
@@ -1554,6 +1567,7 @@
       error={authError}
       {aiSettings}
       {aiKeyStatus}
+      {voiceSettings}
       {biometricAvailable}
       {biometricLabel}
       isDesktop={panelState.isDesktop}
@@ -1568,6 +1582,7 @@
       onInstallUpdate={() => void handleInstallUpdate()}
       onUpdateAiSettings={(next) => (aiSettings = next)}
       onUpdateAiKeyStatus={(next) => (aiKeyStatus = next)}
+      onUpdateVoiceSettings={(next) => (voiceSettings = next)}
       onToggleAutostart={(v) => void handleToggleAutostart(v)}
       onEnableBiometric={(pw) => handleEnableBiometric(pw)}
       onDisableBiometric={handleDisableBiometric}
@@ -1610,7 +1625,7 @@
     flex-direction: column;
     overflow: hidden;
     background: var(--bg-app);
-    border: 1px solid var(--border);
+    border: none;
     padding-top: env(safe-area-inset-top, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
     padding-left: env(safe-area-inset-left, 0px);

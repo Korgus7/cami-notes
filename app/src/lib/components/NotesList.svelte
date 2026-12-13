@@ -180,6 +180,13 @@
                   {#if note.pinned && !note.deleted}
                     <span class="pin-mark" title="Pripnutá">★</span>
                   {/if}
+                  {#if note.secret && !note.deleted}
+                    <span class="secret-mark" title="Tajná poznámka (bez AI)">
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
+                        <path fill-rule="evenodd" clip-rule="evenodd" d="M7 10V7.5a5 5 0 0 1 10 0V10h1.5A2.5 2.5 0 0 1 21 12.5v7A2.5 2.5 0 0 1 18.5 22h-13A2.5 2.5 0 0 1 3 19.5v-7A2.5 2.5 0 0 1 5.5 10H7Zm2.2 0h5.6V7.5a2.8 2.8 0 1 0-5.6 0V10Z" />
+                      </svg>
+                    </span>
+                  {/if}
                   {note.title.trim() || 'Bez názvu'}
                 </span>
 
@@ -252,12 +259,18 @@
                 <div class="card-tags">
                   {#if note.reminder_at && !note.deleted}
                     <span class="mini-tag reminder-tag" class:ringing-tag={isRinging}>
-                      🔔 {formatReminderTime(note.reminder_at)}
+                      <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true">
+                        <path d="M12 2a2 2 0 0 0-2 2v.29A6.99 6.99 0 0 0 5 11v4.29l-1.71 1.7A1 1 0 0 0 4 19h16a1 1 0 0 0 .71-1.71L19 15.29V11a6.99 6.99 0 0 0-5-6.71V4a2 2 0 0 0-2-2Zm-2.5 18a2.5 2.5 0 0 0 5 0h-5Z" />
+                      </svg>
+                      <span>{formatReminderTime(note.reminder_at)}</span>
                     </span>
                   {/if}
                   {#if note.attachments && note.attachments.length > 0}
                     <span class="mini-tag attach-tag" title="Počet príloh">
-                      📎 {note.attachments.length}
+                      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                      </svg>
+                      <span>{note.attachments.length}</span>
                     </span>
                   {/if}
                   {#each note.tags as tag (tag)}
@@ -431,7 +444,7 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 8px;
+    padding: 0;
   }
 
   .note-list {
@@ -440,20 +453,21 @@
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 0;
   }
 
   .note-item {
     position: relative;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border);
+    border-radius: 0;
+    border: none;
+    border-bottom: 1px solid var(--border);
     background: var(--bg-surface);
-    transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+    transition: background-color 0.14s ease;
   }
 
   .note-item.has-tint {
     background: var(--note-bg);
-    border-color: var(--note-border);
+    border-bottom-color: var(--note-border);
     color: var(--note-fg);
   }
 
@@ -471,36 +485,34 @@
 
   .note-item.has-tint .mini-action {
     color: var(--note-fg);
-    background: rgba(0, 0, 0, 0.08);
+    background: var(--bg-subtle);
   }
 
   .note-item.has-tint .mini-action:hover {
-    background: rgba(0, 0, 0, 0.16);
+    background: var(--bg-hover);
   }
 
   .note-item:hover {
-    border-color: var(--border-strong);
-    box-shadow: var(--shadow-sm);
+    filter: brightness(0.98);
   }
 
   .note-item.selected {
-    border-color: var(--accent);
     background: var(--bg-active);
+    box-shadow: inset 3px 0 0 var(--accent);
   }
 
   .note-item.has-tint.selected {
     background: var(--note-bg);
-    border-color: var(--accent);
-    box-shadow: 0 0 0 1px var(--accent);
+    box-shadow: inset 4px 0 0 var(--accent);
   }
 
   .note-item.ringing {
-    border-color: var(--danger) !important;
+    box-shadow: inset 4px 0 0 var(--danger) !important;
     animation: card-blink 1.1s ease-in-out infinite;
   }
 
   .reminder-tag {
-    background: rgba(217, 119, 6, 0.16);
+    background: var(--bg-subtle);
     color: var(--pin);
     font-weight: 600;
   }
@@ -520,9 +532,9 @@
   }
 
   .note-card {
-    padding: 10px 11px;
+    padding: 11px 12px;
     cursor: pointer;
-    border-radius: var(--radius-md);
+    border-radius: 0;
   }
 
   .note-header {
@@ -554,6 +566,14 @@
     color: var(--pin);
     margin-right: 3px;
     font-size: 0.9em;
+  }
+
+  .secret-mark {
+    display: inline-flex;
+    align-items: center;
+    vertical-align: -1px;
+    margin-right: 4px;
+    opacity: 0.85;
   }
 
   .note-time {
@@ -588,8 +608,11 @@
   }
 
   .mini-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     font-size: 11px;
-    padding: 1px 6px;
+    padding: 2px 7px;
     border-radius: 999px;
     background: var(--bg-subtle);
     color: var(--text-secondary);

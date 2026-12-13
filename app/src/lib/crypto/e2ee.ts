@@ -224,6 +224,7 @@ export async function encryptNote(
     content: note.content,
     tags: note.tags,
     pinned: note.pinned,
+    secret: note.secret ? true : undefined,
     color: note.color && note.color !== 'default' ? note.color : undefined,
     attachments:
       note.attachments && note.attachments.length > 0 ? note.attachments : undefined,
@@ -265,6 +266,7 @@ export async function decryptNote(
       ? parsed.tags.filter((t): t is string => typeof t === 'string')
       : [],
     pinned: Boolean(parsed.pinned),
+    secret: Boolean(parsed.secret),
     color: parsed.color ?? 'default',
     attachments: Array.isArray(parsed.attachments)
       ? parsed.attachments.filter(

@@ -4,6 +4,8 @@
   import type { UpdateCheckResult } from '$lib/tauri/updater';
   import { formatRelativeTime } from '$lib/utils/markdown';
   import AiSettingsSection from '$lib/components/AiSettingsSection.svelte';
+  import VoiceSettingsSection from '$lib/components/VoiceSettingsSection.svelte';
+  import type { VoiceSettings } from '$lib/voice/settings';
 
   interface Props {
     vaultMeta: VaultMeta;
@@ -14,6 +16,7 @@
     error: string | null;
     aiSettings: AiSettings;
     aiKeyStatus: AiKeyStatus;
+    voiceSettings: VoiceSettings;
     biometricAvailable: boolean;
     biometricLabel: string;
     isDesktop: boolean;
@@ -28,6 +31,7 @@
     onInstallUpdate: () => void;
     onUpdateAiSettings: (next: AiSettings) => void;
     onUpdateAiKeyStatus: (next: AiKeyStatus) => void;
+    onUpdateVoiceSettings: (next: VoiceSettings) => void;
     onToggleAutostart: (enabled: boolean) => void;
     onEnableBiometric: (password: string) => Promise<boolean>;
     onDisableBiometric: () => void;
@@ -57,6 +61,7 @@
     error,
     aiSettings,
     aiKeyStatus,
+    voiceSettings,
     biometricAvailable,
     biometricLabel,
     isDesktop,
@@ -71,6 +76,7 @@
     onInstallUpdate,
     onUpdateAiSettings,
     onUpdateAiKeyStatus,
+    onUpdateVoiceSettings,
     onToggleAutostart,
     onEnableBiometric,
     onDisableBiometric,
@@ -86,7 +92,7 @@
     onClearError
   }: Props = $props();
 
-  let mainSection = $state<'account' | 'ai'>('account');
+  let mainSection = $state<'account' | 'voice' | 'ai'>('account');
   let tab = $state<'login' | 'register' | 'local'>('login');
   let apiBaseUrl = $state('');
   let showServerSettings = $state(false);
@@ -272,6 +278,14 @@
         <button
           type="button"
           class="section-tab"
+          class:active={mainSection === 'voice'}
+          onclick={() => (mainSection = 'voice')}
+        >
+          Hlas
+        </button>
+        <button
+          type="button"
+          class="section-tab"
           class:active={mainSection === 'ai'}
           onclick={() => (mainSection = 'ai')}
         >
@@ -287,6 +301,11 @@
           keyStatus={aiKeyStatus}
           onUpdateSettings={onUpdateAiSettings}
           onUpdateKeyStatus={onUpdateAiKeyStatus}
+        />
+      {:else if !pendingRecoveryKey && mainSection === 'voice'}
+        <VoiceSettingsSection
+          settings={voiceSettings}
+          onUpdateSettings={onUpdateVoiceSettings}
         />
       {:else if pendingRecoveryKey}
         <div class="recovery-box">
@@ -384,7 +403,18 @@
                 onclick={() => (showReauthPassword = !showReauthPassword)}
                 title={showReauthPassword ? 'Skryť heslo' : 'Ukázať heslo'}
               >
-                {showReauthPassword ? '🙈' : '👁'}
+                {#if showReauthPassword}
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                    <path d="m1 1 22 22" />
+                  </svg>
+                {:else}
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                {/if}
               </button>
             </div>
             {#if displayError}
@@ -444,7 +474,18 @@
                     onclick={() => (showBioPassword = !showBioPassword)}
                     title={showBioPassword ? 'Skryť heslo' : 'Ukázať heslo'}
                   >
-                    {showBioPassword ? '🙈' : '👁'}
+                    {#if showBioPassword}
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                        <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                        <path d="m1 1 22 22" />
+                      </svg>
+                    {:else}
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                        <circle cx="12" cy="12" r="3" />
+                      </svg>
+                    {/if}
                   </button>
                 </div>
                 {#if displayError}
@@ -706,7 +747,18 @@
                       onclick={() => (showBioPassword = !showBioPassword)}
                       title={showBioPassword ? 'Skryť heslo' : 'Ukázať heslo'}
                     >
-                      {showBioPassword ? '🙈' : '👁'}
+                      {#if showBioPassword}
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                        <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                        <path d="m1 1 22 22" />
+                      </svg>
+                    {:else}
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                        <circle cx="12" cy="12" r="3" />
+                      </svg>
+                    {/if}
                     </button>
                   </div>
                   {#if displayError}
@@ -866,7 +918,7 @@
 
   .section-bar {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 1fr 1fr 1fr;
     border-bottom: 1px solid var(--border);
     background: var(--bg-app);
     flex-shrink: 0;
