@@ -50,9 +50,18 @@
   import { playReminderChime } from '$lib/utils/reminders';
   import {
     checkBiometricAvailability,
+    formatBiometricError,
+    isBiometricCancelError,
     unwrapMasterKeyWithBiometric,
     wrapMasterKeyWithBiometric
   } from '$lib/tauri/biometric';
+  import {
+    applyUpdate,
+    checkForUpdate,
+    getAppVersion,
+    listenUpdateProgress,
+    type UpdateCheckResult
+  } from '$lib/tauri/updater';
   import type { AiKeyStatus, AiNoteAction, AiSettings } from '$lib/ai/types';
   import { loadAiSettings, saveAiSettings } from '$lib/ai/settings';
   import { getAiKeyStatus, runNoteAiAction } from '$lib/ai/client';
@@ -111,6 +120,15 @@
   let biometricAvailable = $state(false);
   let biometricLabel = $state('Odtlačok prsta');
   let autostartEnabled = $state(false);
+
+  // Automatic updates (GitHub Releases)
+  let appVersion = $state('');
+  let updateInfo = $state<UpdateCheckResult | null>(null);
+  let updateChecking = $state(false);
+  let updateInstalling = $state(false);
+  let updateProgress = $state<number | null>(null);
+  let updateError = $state<string | null>(null);
+  let updateDismissed = $state(false);
 
   let saveStatus = $state<'saved' | 'saving'>('saved');
   let undoToast = $state<{ noteId: string; title: string } | null>(null);
@@ -591,8 +609,52 @@
       if (vaultMeta.mode === 'synced') {
         void triggerSync({ forceFullPull: true, silent: false });
       }
-    } catch {
-      unlockError = 'Odomknutie biometriou bolo zrušené alebo zlyhalo. Použi heslo.';
+    } catch (err) {
+      if (isBiometricCancelError(err)) {
+        unlockError = null;
+      } else {
+        const msg = formatBiometricError(err, 'unlock');
+        unlockError = msg;
+        if (msg.includes('zmenili sa odtlačky')) {
+          updateVaultMeta({ ...vaultMeta, biometricWrappedMk: null });
+        }
+      }
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  async function handleEnableBiometric(password: string): Promise<boolean> {
+    if (!vaultMeta.kdfSalt || !vaultMeta.verifierCt || !vaultMeta.verifierIv) {
+      authError = 'Metadáta trezoru sú poškodené.';
+      return false;
+    }
+    authBusy = true;
+    authError = null;
+    try {
+      const mkBytes = await deriveMasterKeyBytes(password, vaultMeta.kdfSalt);
+      const key = await importAesGcmKey(mkBytes);
+      const ok = await verifyMasterKey(key, vaultMeta.verifierCt, vaultMeta.verifierIv);
+      if (!ok) {
+        mkBytes.fill(0);
+        authError = 'Nesprávne heslo.';
+        return false;
+      }
+      try {
+        const blob = await wrapMasterKeyWithBiometric(mkBytes);
+        updateVaultMeta({ ...vaultMeta, biometricWrappedMk: blob });
+        return true;
+      } catch (err) {
+        if (!isBiometricCancelError(err)) {
+          authError = formatBiometricError(err, 'enroll');
+        }
+        return false;
+      } finally {
+        mkBytes.fill(0);
+      }
+    } catch (err) {
+      authError = formatBiometricError(err, 'enroll');
+      return false;
     } finally {
       authBusy = false;
     }
@@ -897,6 +959,49 @@
     }
   }
 
+  async function handleCheckForUpdate(silent = false) {
+    if (updateChecking || updateInstalling) return;
+    if (silent && !navigator.onLine) return;
+    updateChecking = true;
+    if (!silent) {
+      updateError = null;
+    }
+    try {
+      const result = await checkForUpdate();
+      const isNewerNotice =
+        result.updateAvailable &&
+        (!updateInfo || updateInfo.latestVersion !== result.latestVersion);
+      updateInfo = result;
+      if (!silent || isNewerNotice) {
+        updateDismissed = false;
+      }
+      updateError = null;
+    } catch (err) {
+      if (!silent) {
+        updateError =
+          err instanceof Error ? err.message : String(err || 'Nepodarilo sa skontrolovať aktualizácie.');
+      }
+    } finally {
+      updateChecking = false;
+    }
+  }
+
+  async function handleInstallUpdate() {
+    if (!updateInfo?.updateAvailable || updateInstalling) return;
+    updateInstalling = true;
+    updateProgress = updateInfo.platform === 'windows' ? 0 : null;
+    updateError = null;
+    try {
+      await applyUpdate(updateInfo);
+    } catch (err) {
+      updateError =
+        err instanceof Error ? err.message : String(err || 'Aktualizácia zlyhala.');
+    } finally {
+      updateInstalling = false;
+      updateProgress = null;
+    }
+  }
+
   async function handleToggleAlwaysOnTop() {
     const next = !panelState.alwaysOnTop;
     prefs = { ...prefs, alwaysOnTop: next };
@@ -1107,6 +1212,17 @@
 
     let unlistenState: (() => void) | null = null;
     let unlistenShown: (() => void) | null = null;
+    let unlistenUpdateProgress: (() => void) | null = null;
+
+    const initialUpdateTimer = setTimeout(() => {
+      void handleCheckForUpdate(true);
+    }, 4_000);
+
+    const periodicUpdateInterval = setInterval(() => {
+      if (navigator.onLine) {
+        void handleCheckForUpdate(true);
+      }
+    }, 6 * 60 * 60 * 1000);
 
     (async () => {
       if (vaultMeta.mode === 'none') {
@@ -1116,14 +1232,16 @@
       }
       loading = false;
 
-      const [state, keys, auto] = await Promise.all([
-        getPanelState(),
-        getAiKeyStatus(),
-        getAutostart()
+      const [state, keys, auto, version] = await Promise.all([
+        getPanelState().catch(() => panelState),
+        getAiKeyStatus().catch(() => aiKeyStatus),
+        getAutostart().catch(() => false),
+        getAppVersion().catch(() => '')
       ]);
       panelState = state;
       aiKeyStatus = keys;
       autostartEnabled = auto;
+      appVersion = version;
 
       const bio = await checkBiometricAvailability(state.isDesktop);
       biometricAvailable = bio.available;
@@ -1157,6 +1275,10 @@
           void triggerSync({ forceFullPull: true, silent: false });
         }
       });
+
+      unlistenUpdateProgress = await listenUpdateProgress((progress) => {
+        updateProgress = progress.percent;
+      });
     })();
 
     return () => {
@@ -1166,9 +1288,12 @@
       document.removeEventListener('visibilitychange', onVisibilityChange);
       clearInterval(syncInterval);
       clearInterval(reminderInterval);
+      clearTimeout(initialUpdateTimer);
+      clearInterval(periodicUpdateInterval);
       mediaQuery.removeEventListener('change', onMediaChange);
       if (unlistenState) unlistenState();
       if (unlistenShown) unlistenShown();
+      if (unlistenUpdateProgress) unlistenUpdateProgress();
       if (saveTimer) clearTimeout(saveTimer);
       if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
       if (toastTimer) clearTimeout(toastTimer);
@@ -1219,6 +1344,45 @@
     onCollapse={() => void handleCollapseToTabs()}
     onHide={() => void hideWindow()}
   />
+
+  {#if updateInfo?.updateAvailable && !updateDismissed}
+    <div class="update-banner" role="status">
+      <span class="update-banner-text">
+        {#if updateInstalling}
+          Sťahujem v{updateInfo.latestVersion}{updateProgress !== null ? ` (${updateProgress} %)` : '…'}
+        {:else}
+          Nová verzia <strong>v{updateInfo.latestVersion}</strong>
+        {/if}
+      </span>
+      <div class="update-banner-actions">
+        <button
+          type="button"
+          class="update-banner-btn"
+          disabled={updateInstalling}
+          onclick={() => void handleInstallUpdate()}
+        >
+          {#if updateInstalling}
+            Sťahujem…
+          {:else if updateInfo.platform === 'windows'}
+            Aktualizovať
+          {:else}
+            Stiahnuť .apk
+          {/if}
+        </button>
+        {#if !updateInstalling}
+          <button
+            type="button"
+            class="update-banner-close"
+            onclick={() => (updateDismissed = true)}
+            title="Skryť"
+            aria-label="Skryť upozornenie o aktualizácii"
+          >
+            ×
+          </button>
+        {/if}
+      </div>
+    </div>
+  {/if}
 
   {#if !isLocked && ringingNotes.length > 0}
     <div class="reminder-alert-stack" role="alert">
@@ -1382,9 +1546,18 @@
       {biometricLabel}
       isDesktop={panelState.isDesktop}
       {autostartEnabled}
+      {appVersion}
+      {updateInfo}
+      {updateChecking}
+      {updateInstalling}
+      {updateProgress}
+      {updateError}
+      onCheckForUpdate={() => void handleCheckForUpdate(false)}
+      onInstallUpdate={() => void handleInstallUpdate()}
       onUpdateAiSettings={(next) => (aiSettings = next)}
       onUpdateAiKeyStatus={(next) => (aiKeyStatus = next)}
       onToggleAutostart={(v) => void handleToggleAutostart(v)}
+      onEnableBiometric={(pw) => handleEnableBiometric(pw)}
       onDisableBiometric={handleDisableBiometric}
       onClose={() => (showAccountModal = false)}
       onLogin={(p) => void handleLogin(p)}
@@ -1576,6 +1749,67 @@
   .rem-alert-btn.done {
     background: #ffffff;
     color: #141824;
+  }
+
+  .update-banner {
+    padding: 6px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: var(--accent-soft);
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-primary);
+    flex-shrink: 0;
+  }
+
+  .update-banner-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .update-banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .update-banner-btn {
+    padding: 3px 9px;
+    border-radius: 5px;
+    background: var(--accent);
+    color: #ffffff;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+
+  .update-banner-btn:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+
+  .update-banner-btn:disabled {
+    opacity: 0.7;
+    cursor: wait;
+  }
+
+  .update-banner-close {
+    width: 22px;
+    height: 22px;
+    border-radius: 4px;
+    color: var(--text-muted);
+    font-size: 15px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .update-banner-close:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
   }
 
   @keyframes banner-blink {

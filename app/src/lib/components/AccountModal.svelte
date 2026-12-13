@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { SyncStatus, VaultMeta } from '$lib/types';
   import type { AiKeyStatus, AiSettings } from '$lib/ai/types';
+  import type { UpdateCheckResult } from '$lib/tauri/updater';
   import { formatRelativeTime } from '$lib/utils/markdown';
   import AiSettingsSection from '$lib/components/AiSettingsSection.svelte';
 
@@ -17,9 +18,18 @@
     biometricLabel: string;
     isDesktop: boolean;
     autostartEnabled: boolean;
+    appVersion: string;
+    updateInfo: UpdateCheckResult | null;
+    updateChecking: boolean;
+    updateInstalling: boolean;
+    updateProgress: number | null;
+    updateError: string | null;
+    onCheckForUpdate: () => void;
+    onInstallUpdate: () => void;
     onUpdateAiSettings: (next: AiSettings) => void;
     onUpdateAiKeyStatus: (next: AiKeyStatus) => void;
     onToggleAutostart: (enabled: boolean) => void;
+    onEnableBiometric: (password: string) => Promise<boolean>;
     onDisableBiometric: () => void;
     onClose: () => void;
     onLogin: (params: { apiBaseUrl: string; username: string; password: string }) => void;
@@ -51,9 +61,18 @@
     biometricLabel,
     isDesktop,
     autostartEnabled,
+    appVersion,
+    updateInfo,
+    updateChecking,
+    updateInstalling,
+    updateProgress,
+    updateError,
+    onCheckForUpdate,
+    onInstallUpdate,
     onUpdateAiSettings,
     onUpdateAiKeyStatus,
     onToggleAutostart,
+    onEnableBiometric,
     onDisableBiometric,
     onClose,
     onLogin,
@@ -80,6 +99,9 @@
   let showPassword = $state(false);
   let showConfirmPassword = $state(false);
   let showReauthPassword = $state(false);
+  let showBioEnroll = $state(false);
+  let bioPassword = $state('');
+  let showBioPassword = $state(false);
 
   let localError = $state<string | null>(null);
   let copied = $state(false);
@@ -160,6 +182,22 @@
     if (busy || !reauthPassword) return;
     onRefreshSession(reauthPassword);
     reauthPassword = '';
+  }
+
+  async function handleBioEnrollSubmit(e: Event) {
+    e.preventDefault();
+    if (busy) return;
+    localError = null;
+    onClearError();
+    if (!bioPassword) {
+      localError = 'Zadaj heslo k trezoru.';
+      return;
+    }
+    const ok = await onEnableBiometric(bioPassword);
+    if (ok) {
+      bioPassword = '';
+      showBioEnroll = false;
+    }
   }
 
   async function copyRecoveryKey() {
@@ -376,6 +414,62 @@
             <button type="button" class="secondary-btn full" onclick={onDisableBiometric}>
               Vypnúť odomykanie ({biometricLabel})
             </button>
+          {:else if biometricAvailable}
+            {#if !showBioEnroll}
+              <button
+                type="button"
+                class="secondary-btn full"
+                onclick={() => {
+                  localError = null;
+                  onClearError();
+                  showBioEnroll = true;
+                }}
+              >
+                Zapnúť odomykanie ({biometricLabel})
+              </button>
+            {:else}
+              <form class="bio-enroll-box" onsubmit={handleBioEnrollSubmit}>
+                <p class="bio-enroll-title">Zadaj heslo k trezoru pre aktiváciu ({biometricLabel}):</p>
+                <div class="pw-wrap">
+                  <input
+                    type={showBioPassword ? 'text' : 'password'}
+                    placeholder="Heslo k trezoru"
+                    bind:value={bioPassword}
+                    disabled={busy}
+                    autocomplete="current-password"
+                  />
+                  <button
+                    type="button"
+                    class="pw-toggle"
+                    onclick={() => (showBioPassword = !showBioPassword)}
+                    title={showBioPassword ? 'Skryť heslo' : 'Ukázať heslo'}
+                  >
+                    {showBioPassword ? '🙈' : '👁'}
+                  </button>
+                </div>
+                {#if displayError}
+                  <p class="error-msg" role="alert">{displayError}</p>
+                {/if}
+                <div class="row-btns">
+                  <button
+                    type="button"
+                    class="secondary-btn"
+                    disabled={busy}
+                    onclick={() => {
+                      showBioEnroll = false;
+                      bioPassword = '';
+                      localError = null;
+                      onClearError();
+                    }}
+                  >
+                    Zrušiť
+                  </button>
+                  <button type="submit" class="primary-btn" disabled={busy}>
+                    {busy ? 'Aktivujem…' : 'Aktivovať'}
+                  </button>
+                </div>
+              </form>
+            {/if}
           {/if}
         </div>
 
@@ -574,10 +668,71 @@
         </form>
 
         {#if vaultMeta.mode === 'local'}
-          <div class="local-footer">
+          <div class="local-footer stack-actions">
             <button type="button" class="secondary-btn full" onclick={onLockNow}>
               Zamknúť lokálny trezor (Ctrl+L)
             </button>
+            {#if biometricAvailable && vaultMeta.biometricWrappedMk}
+              <button type="button" class="secondary-btn full" onclick={onDisableBiometric}>
+                Vypnúť odomykanie ({biometricLabel})
+              </button>
+            {:else if biometricAvailable}
+              {#if !showBioEnroll}
+                <button
+                  type="button"
+                  class="secondary-btn full"
+                  onclick={() => {
+                    localError = null;
+                    onClearError();
+                    showBioEnroll = true;
+                  }}
+                >
+                  Zapnúť odomykanie ({biometricLabel})
+                </button>
+              {:else}
+                <form class="bio-enroll-box" onsubmit={handleBioEnrollSubmit}>
+                  <p class="bio-enroll-title">Zadaj heslo k trezoru pre aktiváciu ({biometricLabel}):</p>
+                  <div class="pw-wrap">
+                    <input
+                      type={showBioPassword ? 'text' : 'password'}
+                      placeholder="Heslo k trezoru"
+                      bind:value={bioPassword}
+                      disabled={busy}
+                      autocomplete="current-password"
+                    />
+                    <button
+                      type="button"
+                      class="pw-toggle"
+                      onclick={() => (showBioPassword = !showBioPassword)}
+                      title={showBioPassword ? 'Skryť heslo' : 'Ukázať heslo'}
+                    >
+                      {showBioPassword ? '🙈' : '👁'}
+                    </button>
+                  </div>
+                  {#if displayError}
+                    <p class="error-msg" role="alert">{displayError}</p>
+                  {/if}
+                  <div class="row-btns">
+                    <button
+                      type="button"
+                      class="secondary-btn"
+                      disabled={busy}
+                      onclick={() => {
+                        showBioEnroll = false;
+                        bioPassword = '';
+                        localError = null;
+                        onClearError();
+                      }}
+                    >
+                      Zrušiť
+                    </button>
+                    <button type="submit" class="primary-btn" disabled={busy}>
+                      {busy ? 'Aktivujem…' : 'Aktivovať'}
+                    </button>
+                  </div>
+                </form>
+              {/if}
+            {/if}
           </div>
         {/if}
       {/if}
@@ -594,6 +749,58 @@
             onchange={(e) => onToggleAutostart(e.currentTarget.checked)}
           />
         </label>
+      {/if}
+
+      {#if !pendingRecoveryKey && mainSection === 'account'}
+        <div class="update-card">
+          <div class="update-head">
+            <div class="autostart-text">
+              <span class="autostart-title">Aktualizácie aplikácie</span>
+              <span class="autostart-sub">
+                Aktuálna verzia: {appVersion ? `v${appVersion}` : '—'}
+              </span>
+            </div>
+            <button
+              type="button"
+              class="secondary-btn update-check-btn"
+              disabled={updateChecking || updateInstalling}
+              onclick={onCheckForUpdate}
+            >
+              {updateChecking ? 'Kontrolujem…' : 'Skontrolovať'}
+            </button>
+          </div>
+
+          {#if updateInfo?.updateAvailable}
+            <div class="update-available-row">
+              <span class="update-ver-badge">Dostupná v{updateInfo.latestVersion}</span>
+              <button
+                type="button"
+                class="primary-btn update-install-btn"
+                disabled={updateInstalling}
+                onclick={onInstallUpdate}
+              >
+                {#if updateInstalling}
+                  {updateProgress !== null ? `Sťahujem… ${updateProgress} %` : 'Sťahujem…'}
+                {:else if updateInfo.platform === 'windows'}
+                  Stiahnuť a nainštalovať
+                {:else}
+                  Stiahnuť .apk
+                {/if}
+              </button>
+            </div>
+            {#if updateInstalling && updateProgress !== null}
+              <div class="update-progress-bar" aria-label="Priebeh sťahovania aktualizácie">
+                <div class="update-progress-fill" style="width: {updateProgress}%"></div>
+              </div>
+            {/if}
+          {:else if updateInfo && !updateInfo.updateAvailable}
+            <p class="update-ok-msg">Máš najnovšiu verziu ✓</p>
+          {/if}
+
+          {#if updateError}
+            <p class="error-msg" role="alert">{updateError}</p>
+          {/if}
+        </div>
       {/if}
     </div>
   </div>
@@ -971,6 +1178,40 @@
     color: var(--danger);
   }
 
+  .bio-enroll-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-app);
+    border: 1px solid var(--border);
+    text-align: left;
+  }
+
+  .bio-enroll-title {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .bio-enroll-box input {
+    height: 36px;
+    padding: 0 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    font-size: 13.5px;
+    color: var(--text-primary);
+    user-select: text;
+  }
+
+  .bio-enroll-box input:focus {
+    border-color: var(--accent);
+    outline: none;
+  }
+
   .stack-actions {
     display: flex;
     flex-direction: column;
@@ -1041,5 +1282,68 @@
     height: 17px;
     accent-color: var(--accent);
     flex-shrink: 0;
+  }
+
+  .update-card {
+    margin-top: 6px;
+    padding: 9px 11px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-app);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .update-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .update-check-btn {
+    padding: 5px 10px;
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+
+  .update-available-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .update-ver-badge {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--accent-text);
+  }
+
+  .update-install-btn {
+    padding: 6px 11px;
+    font-size: 12px;
+  }
+
+  .update-progress-bar {
+    height: 5px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    overflow: hidden;
+  }
+
+  .update-progress-fill {
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.15s ease;
+  }
+
+  .update-ok-msg {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 550;
+    color: var(--success);
   }
 </style>

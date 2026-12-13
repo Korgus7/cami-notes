@@ -1,4 +1,5 @@
 mod ai;
+mod updater;
 
 use serde::Serialize;
 use std::sync::Mutex;
@@ -527,7 +528,10 @@ pub fn run() {
             ai::ai_get_key_status,
             ai::ai_save_api_key,
             ai::ai_delete_api_key,
-            ai::ai_complete
+            ai::ai_complete,
+            updater::get_app_version,
+            updater::check_for_update,
+            updater::install_windows_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

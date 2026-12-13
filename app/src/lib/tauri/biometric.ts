@@ -11,6 +11,58 @@ export interface BiometricAvailability {
   label: string;
 }
 
+function extractErrorMeta(err: unknown): { code: string; message: string } {
+  if (typeof err === 'string') {
+    return { code: '', message: err };
+  }
+  if (err && typeof err === 'object') {
+    const obj = err as { code?: unknown; message?: unknown };
+    return {
+      code: typeof obj.code === 'string' ? obj.code : '',
+      message: typeof obj.message === 'string' ? obj.message : String(err)
+    };
+  }
+  return { code: '', message: String(err ?? '') };
+}
+
+export function isBiometricCancelError(err: unknown): boolean {
+  const { code, message } = extractErrorMeta(err);
+  const lowerCode = code.toLowerCase();
+  const lowerMsg = message.toLowerCase();
+  return (
+    lowerCode === 'usercancel' ||
+    lowerCode === 'systemcancel' ||
+    lowerMsg.includes('cancel')
+  );
+}
+
+export function formatBiometricError(err: unknown, context: 'enroll' | 'unlock'): string {
+  const { code, message } = extractErrorMeta(err);
+  const lowerCode = code.toLowerCase();
+
+  if (lowerCode === 'biometrylockout') {
+    return 'Príliš veľa neúspešných pokusov. Použi heslo alebo chvíľu počkaj.';
+  }
+  if (lowerCode === 'biometrynotenrolled') {
+    return 'V telefóne nie je pridaný žiadny odtlačok prsta. Pridaj ho v nastaveniach Androidu.';
+  }
+  if (lowerCode === 'biometrynotavailable') {
+    return 'Biometrický senzor momentálne nie je dostupný.';
+  }
+  if (lowerCode === 'authenticationfailed') {
+    return 'Odtlačok prsta nebol rozpoznaný. Skús znova alebo použi heslo.';
+  }
+  if (message.toLowerCase().includes('keypermanentlyinvalidated') || message.toLowerCase().includes('decrypt')) {
+    return 'Biometrický kľúč už nie je platný (zmenili sa odtlačky v telefóne). Odomkni heslom a zapni odtlačok znova.';
+  }
+
+  const base =
+    context === 'enroll'
+      ? 'Nepodarilo sa aktivovať odomykanie odtlačkom prsta.'
+      : 'Odomknutie odtlačkom prsta zlyhalo. Použi heslo.';
+  return message ? `${base} (${message})` : base;
+}
+
 /**
  * Checks whether Android/mobile biometric hardware is enrolled and usable.
  * Always returns `{ available: false }` on Windows desktop or plain browser.
@@ -40,7 +92,9 @@ export async function checkBiometricAvailability(
 }
 
 /**
- * Encrypts the raw 256-bit Master Key inside Android Keystore gated by biometric prompt.
+ * Encrypts the raw 256-bit Master Key inside Android Keystore gated by strong biometric prompt.
+ * Note: `allowDeviceCredential` MUST be false for Android CryptoObject/Keystore BIOMETRIC_STRONG keys
+ * so that `cancelTitle` works and `BiometricPrompt.authenticate(promptInfo, cryptoObject)` does not throw.
  */
 export async function wrapMasterKeyWithBiometric(
   rawMasterKeyBytes: Uint8Array<ArrayBuffer>
@@ -50,9 +104,13 @@ export async function wrapMasterKeyWithBiometric(
     title: 'Poznámky',
     subtitle: 'Aktivácia odomykania biometriou',
     cancelTitle: 'Zrušiť',
-    allowDeviceCredential: true,
+    allowDeviceCredential: false,
+    confirmationRequired: false,
     dataToEncrypt: payload
   });
+  if (!result?.data) {
+    throw new Error('Biometrické šifrovanie nevrátilo dáta.');
+  }
   return result.data;
 }
 
@@ -66,10 +124,14 @@ export async function unwrapMasterKeyWithBiometric(
     title: 'Odomknúť Poznámky',
     subtitle: 'Prilož prst pre odomknutie trezoru',
     cancelTitle: 'Použiť heslo',
-    allowDeviceCredential: true,
+    allowDeviceCredential: false,
+    confirmationRequired: false,
     dataToDecrypt: encryptedBlob
   });
 
+  if (!result?.data) {
+    throw new Error('Biometrické dešifrovanie nevrátilo dáta.');
+  }
   const rawBytes = base64ToBytes(result.data);
   const key = await importAesGcmKey(rawBytes);
   rawBytes.fill(0);

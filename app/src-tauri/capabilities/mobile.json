@@ -5,6 +5,7 @@
   "platforms": ["android", "iOS"],
   "windows": ["main"],
   "permissions": [
-    "biometric:default"
+    "biometric:default",
+    "biometric:allow-biometric-cipher"
   ]
 }
