@@ -1,0 +1,345 @@
+mod ai;
+
+use serde::Serialize;
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+#[cfg(desktop)]
+use tauri::{
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    PhysicalPosition, PhysicalSize, WindowEvent,
+};
+
+#[cfg(desktop)]
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelState {
+    pub edge: String,
+    pub always_on_top: bool,
+    pub shortcut_active: bool,
+    pub shortcut_label: String,
+    pub is_desktop: bool,
+}
+
+struct AppPanelState(Mutex<PanelState>);
+
+#[cfg(desktop)]
+fn dock_main_window(app: &AppHandle, edge: &str, width_logical: Option<u32>) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main window not found".to_string())?;
+
+    let monitor = window
+        .current_monitor()
+        .map_err(|e| e.to_string())?
+        .or_else(|| window.primary_monitor().ok().flatten())
+        .ok_or_else(|| "No monitor detected".to_string())?;
+
+    let work_area = monitor.work_area();
+    let scale = monitor.scale_factor();
+
+    let min_width_px = (320.0 * scale).round() as u32;
+    let max_width_px = ((work_area.size.width as f64) * 0.85).round() as u32;
+
+    let desired_width_px = match width_logical {
+        Some(w) => ((w as f64) * scale).round() as u32,
+        None => window
+            .outer_size()
+            .map(|s| s.width)
+            .unwrap_or((420.0 * scale).round() as u32),
+    };
+
+    let width_px = desired_width_px.clamp(min_width_px, max_width_px.max(min_width_px));
+    let height_px = work_area.size.height;
+
+    let x = if edge == "left" {
+        work_area.position.x
+    } else {
+        work_area.position.x + (work_area.size.width as i32) - (width_px as i32)
+    };
+    let y = work_area.position.y;
+
+    window
+        .set_size(PhysicalSize::new(width_px, height_px))
+        .map_err(|e| e.to_string())?;
+    window
+        .set_position(PhysicalPosition::new(x, y))
+        .map_err(|e| e.to_string())?;
+
+    if let Some(state) = app.try_state::<AppPanelState>() {
+        if let Ok(mut guard) = state.0.lock() {
+            guard.edge = if edge == "left" {
+                "left".to_string()
+            } else {
+                "right".to_string()
+            };
+        }
+    }
+
+    let _ = app.emit("panel-state-changed", get_state_snapshot(app));
+    Ok(())
+}
+
+#[cfg(not(desktop))]
+fn dock_main_window(_app: &AppHandle, _edge: &str, _width_logical: Option<u32>) -> Result<(), String> {
+    Ok(())
+}
+
+fn get_state_snapshot(app: &AppHandle) -> PanelState {
+    if let Some(state) = app.try_state::<AppPanelState>() {
+        if let Ok(guard) = state.0.lock() {
+            return guard.clone();
+        }
+    }
+    PanelState {
+        edge: "right".to_string(),
+        always_on_top: true,
+        shortcut_active: false,
+        shortcut_label: "Alt + N".to_string(),
+        is_desktop: cfg!(desktop),
+    }
+}
+
+#[cfg(desktop)]
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let edge = get_state_snapshot(app).edge;
+        let _ = dock_main_window(app, &edge, None);
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        let _ = app.emit("panel-shown", ());
+    }
+}
+
+#[cfg(desktop)]
+fn toggle_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let is_visible = window.is_visible().unwrap_or(false);
+        let is_minimized = window.is_minimized().unwrap_or(false);
+        if is_visible && !is_minimized {
+            let _ = window.hide();
+        } else {
+            show_main_window(app);
+        }
+    }
+}
+
+#[tauri::command]
+fn get_panel_state(state: State<'_, AppPanelState>) -> PanelState {
+    state
+        .0
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or(PanelState {
+            edge: "right".to_string(),
+            always_on_top: true,
+            shortcut_active: false,
+            shortcut_label: "Alt + N".to_string(),
+            is_desktop: cfg!(desktop),
+        })
+}
+
+#[tauri::command]
+fn dock_window(app: AppHandle, edge: String, width: Option<u32>) -> Result<PanelState, String> {
+    dock_main_window(&app, &edge, width)?;
+    Ok(get_state_snapshot(&app))
+}
+
+#[tauri::command]
+fn set_always_on_top(app: AppHandle, always_on_top: bool) -> Result<PanelState, String> {
+    #[cfg(desktop)]
+    {
+        if let Some(window) = app.get_webview_window("main") {
+            window
+                .set_always_on_top(always_on_top)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    if let Some(state) = app.try_state::<AppPanelState>() {
+        if let Ok(mut guard) = state.0.lock() {
+            guard.always_on_top = always_on_top;
+        }
+    }
+    let snapshot = get_state_snapshot(&app);
+    let _ = app.emit("panel-state-changed", snapshot.clone());
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn hide_window(app: AppHandle) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        if let Some(window) = app.get_webview_window("main") {
+            window.hide().map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn toggle_window(app: AppHandle) {
+    #[cfg(desktop)]
+    toggle_main_window(&app);
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+#[cfg(desktop)]
+fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Dock side panel to right edge on startup
+    let _ = dock_main_window(app.handle(), "right", Some(420));
+
+    // 2. Intercept window close -> hide to System Tray
+    if let Some(window) = app.get_webview_window("main") {
+        let win_clone = window.clone();
+        window.on_window_event(move |event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = win_clone.hide();
+            }
+        });
+    }
+
+    // 3. System Tray icon & menu
+    let toggle_item = MenuItem::with_id(app, "toggle", "Zobraziť / Skryť (Alt+N)", true, None::<&str>)?;
+    let dock_right_item = MenuItem::with_id(app, "dock_right", "Pripnúť k pravému okraju", true, None::<&str>)?;
+    let dock_left_item = MenuItem::with_id(app, "dock_left", "Pripnúť k ľavému okraju", true, None::<&str>)?;
+    let pin_top_item = CheckMenuItem::with_id(app, "always_on_top", "Vždy navrchu", true, true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Ukončiť", true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &toggle_item,
+            &dock_right_item,
+            &dock_left_item,
+            &pin_top_item,
+            &sep,
+            &quit_item,
+        ],
+    )?;
+
+    let pin_top_handle = pin_top_item.clone();
+    let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+        .menu(&menu)
+        .tooltip("Poznámky (Alt + N)")
+        .show_menu_on_left_click(false)
+        .on_menu_event(move |app, event| match event.id.as_ref() {
+            "toggle" => toggle_main_window(app),
+            "dock_right" => {
+                let _ = dock_main_window(app, "right", None);
+                show_main_window(app);
+            }
+            "dock_left" => {
+                let _ = dock_main_window(app, "left", None);
+                show_main_window(app);
+            }
+            "always_on_top" => {
+                let next = !get_state_snapshot(app).always_on_top;
+                let _ = pin_top_handle.set_checked(next);
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.set_always_on_top(next);
+                }
+                if let Some(state) = app.try_state::<AppPanelState>() {
+                    if let Ok(mut guard) = state.0.lock() {
+                        guard.always_on_top = next;
+                    }
+                }
+                let _ = app.emit("panel-state-changed", get_state_snapshot(app));
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                toggle_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        tray_builder = tray_builder.icon(icon);
+    }
+    let _tray = tray_builder.build(app)?;
+
+    // 4. Register global shortcut Alt + N
+    let shortcut = Shortcut::new(Some(Modifiers::ALT), Code::KeyN);
+    let plugin_result = app.handle().plugin(
+        tauri_plugin_global_shortcut::Builder::new()
+            .with_handler(move |app, sc, event| {
+                if sc == &shortcut && event.state() == ShortcutState::Pressed {
+                    toggle_main_window(app);
+                }
+            })
+            .build(),
+    );
+
+    let mut shortcut_active = false;
+    if plugin_result.is_ok() {
+        if app.global_shortcut().register(shortcut).is_ok() {
+            shortcut_active = true;
+        }
+    }
+
+    if let Some(state) = app.try_state::<AppPanelState>() {
+        if let Ok(mut guard) = state.0.lock() {
+            guard.shortcut_active = shortcut_active;
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let initial_state = AppPanelState(Mutex::new(PanelState {
+        edge: "right".to_string(),
+        always_on_top: true,
+        shortcut_active: false,
+        shortcut_label: "Alt + N".to_string(),
+        is_desktop: cfg!(desktop),
+    }));
+
+    #[allow(unused_mut)]
+    let mut builder = tauri::Builder::default()
+        .manage(initial_state)
+        .plugin(tauri_plugin_opener::init());
+
+    #[cfg(mobile)]
+    {
+        builder = builder.plugin(tauri_plugin_biometric::init());
+    }
+
+    builder
+        .setup(|app| {
+            #[cfg(desktop)]
+            setup_desktop(app)?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_panel_state,
+            dock_window,
+            set_always_on_top,
+            hide_window,
+            toggle_window,
+            quit_app,
+            ai::ai_get_key_status,
+            ai::ai_save_api_key,
+            ai::ai_delete_api_key,
+            ai::ai_complete
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

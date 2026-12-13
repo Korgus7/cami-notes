@@ -1,0 +1,1243 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import '../app.css';
+  import type {
+    AppPrefs,
+    DockEdge,
+    EditorViewMode,
+    Note,
+    PanelState,
+    SyncStatus,
+    ThemeMode,
+    VaultMeta
+  } from '$lib/types';
+  import {
+    clearEncryptedStore,
+    clearPlainNotesStore,
+    createEmptyNote,
+    loadDecryptedNotes,
+    migratePlainNotesToEncrypted,
+    persistNote,
+    removeNotePermanently,
+    seedWelcomeNoteIfEmpty
+  } from '$lib/storage/notesDb';
+  import { loadPrefs, savePrefs } from '$lib/storage/prefs';
+  import { clearVaultMeta, loadVaultMeta, saveVaultMeta } from '$lib/storage/vaultMeta';
+  import {
+    createVaultVerifier,
+    deriveMasterKeyBytes,
+    generateKdfSalt,
+    generateRecoveryKey,
+    importAesGcmKey,
+    unwrapMasterKeyWithRecovery,
+    verifyMasterKey,
+    wrapMasterKeyWithRecovery
+  } from '$lib/crypto/e2ee';
+  import { ApiError, apiLogin, apiRegister } from '$lib/sync/api';
+  import { runBidirectionalSync } from '$lib/sync/syncEngine';
+  import {
+    dockWindow,
+    getPanelState,
+    hideWindow,
+    listenPanelShown,
+    listenPanelState,
+    setAlwaysOnTop
+  } from '$lib/tauri/panel';
+  import {
+    checkBiometricAvailability,
+    unwrapMasterKeyWithBiometric,
+    wrapMasterKeyWithBiometric
+  } from '$lib/tauri/biometric';
+  import type { AiKeyStatus, AiNoteAction, AiSettings } from '$lib/ai/types';
+  import { loadAiSettings, saveAiSettings } from '$lib/ai/settings';
+  import { getAiKeyStatus, runNoteAiAction } from '$lib/ai/client';
+  import TopBar from '$lib/components/TopBar.svelte';
+  import NotesList from '$lib/components/NotesList.svelte';
+  import NoteEditor from '$lib/components/NoteEditor.svelte';
+  import UnlockScreen from '$lib/components/UnlockScreen.svelte';
+  import AccountModal from '$lib/components/AccountModal.svelte';
+  import AiChatPanel from '$lib/components/AiChatPanel.svelte';
+
+  let notes = $state<Note[]>([]);
+  let loading = $state(true);
+  let selectedNoteId = $state<string | null>(null);
+  let compactView = $state<'list' | 'editor'>('list');
+
+  let searchQuery = $state('');
+  let selectedTag = $state<string | null>(null);
+  let showTrash = $state(false);
+  let searchInputEl = $state<HTMLInputElement | null>(null);
+
+  let prefs = $state<AppPrefs>(loadPrefs());
+  let systemPrefersDark = $state(false);
+  let viewportWidth = $state(420);
+
+  let panelState = $state<PanelState>({
+    edge: 'right',
+    alwaysOnTop: true,
+    shortcutActive: false,
+    shortcutLabel: 'Alt + N',
+    isDesktop: false
+  });
+
+  // Phase 2: E2EE Vault & Sync state
+  let vaultMeta = $state<VaultMeta>(loadVaultMeta());
+  let masterKey = $state<CryptoKey | null>(null);
+  let showAccountModal = $state(false);
+  let pendingRecoveryKey = $state<string | null>(null);
+  let authBusy = $state(false);
+  let authError = $state<string | null>(null);
+  let unlockError = $state<string | null>(null);
+  let syncStatus = $state<SyncStatus>({ state: 'idle', message: 'Lokálny režim' });
+
+  // Phase 3: Optional AI module state (hidden unless enabled + key present in OS keystore)
+  let aiSettings = $state<AiSettings>(loadAiSettings());
+  let aiKeyStatus = $state<AiKeyStatus>({
+    gemini: false,
+    claude: false,
+    openai: false,
+    keystore: 'Windows Credential Manager'
+  });
+  let aiChatOpen = $state(false);
+
+  // Phase 4: Mobile biometric state
+  let biometricAvailable = $state(false);
+  let biometricLabel = $state('Odtlačok prsta');
+
+  let saveStatus = $state<'saved' | 'saving'>('saved');
+  let undoToast = $state<{ noteId: string; title: string } | null>(null);
+
+  let pendingSaveNote: Note | null = null;
+  let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  let syncInFlight = false;
+  let syncQueued = false;
+
+  const isLocked = $derived(vaultMeta.mode !== 'none' && masterKey === null);
+  const aiActive = $derived(aiSettings.enabled && aiKeyStatus[aiSettings.provider]);
+  const isWide = $derived(viewportWidth >= 700);
+  const canSplitEditor = $derived(viewportWidth >= 920);
+
+  const resolvedTheme = $derived<'dark' | 'light'>(
+    prefs.theme === 'system'
+      ? systemPrefersDark
+        ? 'dark'
+        : 'light'
+      : prefs.theme
+  );
+
+  const activeNotes = $derived(notes.filter((n) => !n.deleted));
+  const trashedNotes = $derived(notes.filter((n) => n.deleted));
+  const dirtyCount = $derived(notes.filter((n) => n.dirty).length);
+
+  const allTagsWithCounts = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const note of activeNotes) {
+      for (const tag of note.tags) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'sk'));
+  });
+
+  const allTagNames = $derived(allTagsWithCounts.map((t) => t.tag));
+
+  const filteredNotes = $derived.by(() => {
+    const base = showTrash ? trashedNotes : activeNotes;
+    const query = searchQuery.trim().toLowerCase();
+    const terms = query ? query.split(/\s+/).filter(Boolean) : [];
+
+    return base
+      .filter((note) => {
+        if (!showTrash && selectedTag && !note.tags.includes(selectedTag)) {
+          return false;
+        }
+        if (terms.length === 0) return true;
+        const haystack = [
+          note.title,
+          note.content,
+          ...note.tags.map((t) => `#${t}`)
+        ]
+          .join('\n')
+          .toLowerCase();
+        return terms.every((term) => haystack.includes(term));
+      })
+      .sort((a, b) => {
+        if (!showTrash && a.pinned !== b.pinned) {
+          return a.pinned ? -1 : 1;
+        }
+        return b.updated_at - a.updated_at;
+      });
+  });
+
+  const selectedNote = $derived(
+    notes.find((n) => n.id === selectedNoteId) ?? null
+  );
+
+  const shortcutHint = $derived(
+    panelState.isDesktop && panelState.shortcutActive
+      ? panelState.shortcutLabel
+      : null
+  );
+
+  const editorSyncBadge = $derived.by(() => {
+    if (vaultMeta.mode === 'none') return 'Uložené lokálne';
+    if (vaultMeta.mode === 'local') return 'E2EE · Uložené lokálne';
+    if (syncStatus.state === 'syncing') return 'E2EE · Synchronizujem…';
+    if (syncStatus.state === 'offline') return 'E2EE · Offline (čaká na sync)';
+    if (syncStatus.state === 'error') return `E2EE · ${syncStatus.message}`;
+    if (dirtyCount > 0) return 'E2EE · Čaká na sync…';
+    return 'E2EE · Synchronizované';
+  });
+
+  $effect(() => {
+    document.documentElement.dataset.theme = resolvedTheme;
+  });
+
+  $effect(() => {
+    savePrefs(prefs);
+  });
+
+  $effect(() => {
+    saveAiSettings(aiSettings);
+  });
+
+  $effect(() => {
+    if (!aiActive && aiChatOpen) {
+      aiChatOpen = false;
+    }
+  });
+
+  function updateVaultMeta(next: VaultMeta) {
+    vaultMeta = next;
+    saveVaultMeta(next);
+  }
+
+  function pickInitialNote(list: Note[]) {
+    const sorted = list
+      .filter((n) => !n.deleted)
+      .sort((a, b) => (a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : b.updated_at - a.updated_at));
+    const preferred =
+      prefs.lastSelectedNoteId &&
+      sorted.some((n) => n.id === prefs.lastSelectedNoteId)
+        ? prefs.lastSelectedNoteId
+        : sorted[0]?.id ?? null;
+    selectedNoteId = preferred;
+  }
+
+  // ============================================================
+  // Sync Engine Orchestration
+  // ============================================================
+
+  function scheduleSync(delayMs = 1600) {
+    if (vaultMeta.mode !== 'synced' || !masterKey) return;
+    if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+    syncDebounceTimer = setTimeout(() => {
+      void triggerSync();
+    }, delayMs);
+  }
+
+  async function triggerSync(): Promise<void> {
+    if (vaultMeta.mode !== 'synced' || !masterKey || !vaultMeta.token) return;
+    if (syncInFlight) {
+      syncQueued = true;
+      return;
+    }
+
+    syncInFlight = true;
+    syncStatus = { state: 'syncing', message: 'Synchronizujem…' };
+
+    try {
+      const result = await runBidirectionalSync(vaultMeta, masterKey);
+
+      // Merge remote winners into in-memory notes without dropping concurrent edits
+      if (result.updatedNotes.length > 0 || result.pushedCount > 0) {
+        const byId = new Map(notes.map((n) => [n.id, n]));
+
+        for (const remoteNote of result.updatedNotes) {
+          const current = byId.get(remoteNote.id);
+          if (!current || remoteNote.updated_at >= current.updated_at) {
+            byId.set(remoteNote.id, remoteNote);
+          }
+        }
+
+        // Clear dirty flag in memory for pushed items that weren't modified mid-flight
+        if (result.pushedCount > 0) {
+          for (const [id, n] of byId.entries()) {
+            if (n.dirty && n.updated_at <= result.syncedAt) {
+              byId.set(id, { ...n, dirty: false });
+            }
+          }
+        }
+
+        notes = Array.from(byId.values());
+        if (!selectedNoteId) {
+          pickInitialNote(notes);
+        }
+      }
+
+      updateVaultMeta({
+        ...vaultMeta,
+        lastSyncAt: result.nextLastSyncAt,
+        lastSyncSuccessAt: result.syncedAt
+      });
+
+      syncStatus = {
+        state: 'synced',
+        message: 'Synchronizované',
+        at: result.syncedAt
+      };
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.isNetworkError) {
+          syncStatus = { state: 'offline', message: 'Offline – zmeny uložené lokálne' };
+        } else if (err.isAuthError) {
+          syncStatus = {
+            state: 'error',
+            message: err.message,
+            authExpired: true
+          };
+        } else {
+          syncStatus = { state: 'error', message: err.message };
+        }
+      } else {
+        syncStatus = { state: 'error', message: 'Chyba synchronizácie' };
+      }
+    } finally {
+      syncInFlight = false;
+      if (syncQueued) {
+        syncQueued = false;
+        void triggerSync();
+      }
+    }
+  }
+
+  // ============================================================
+  // E2EE Setup, Auth, Unlock & Lock
+  // ============================================================
+
+  async function finalizeVaultSetup(params: {
+    mode: 'local' | 'synced';
+    apiBaseUrl: string;
+    username: string | null;
+    token: string | null;
+    kdfSalt: string;
+    password: string;
+    resetLastSync?: boolean;
+  }) {
+    const mkBytes = await deriveMasterKeyBytes(params.password, params.kdfSalt);
+    const key = await importAesGcmKey(mkBytes);
+    const verifier = await createVaultVerifier(key);
+    const recoveryKey = generateRecoveryKey();
+    const wrapped = await wrapMasterKeyWithRecovery(mkBytes, recoveryKey, params.kdfSalt);
+
+    let biometricWrappedMk: string | null = null;
+    if (biometricAvailable) {
+      try {
+        biometricWrappedMk = await wrapMasterKeyWithBiometric(mkBytes);
+      } catch {
+        // User skipped/cancelled biometric enrollment; password & recovery still work
+        biometricWrappedMk = null;
+      }
+    }
+    mkBytes.fill(0);
+
+    // Migrate any Phase 1 plaintext notes into encrypted IndexedDB
+    await migratePlainNotesToEncrypted(key);
+
+    // If upgrading from local E2EE (different key), re-encrypt current in-memory notes with new key
+    if (vaultMeta.mode === 'local' && notes.length > 0) {
+      await clearEncryptedStore();
+      for (const note of notes) {
+        await persistNote({ ...note, dirty: true }, key);
+      }
+    }
+
+    const nextMeta: VaultMeta = {
+      mode: params.mode,
+      apiBaseUrl: params.apiBaseUrl,
+      username: params.username,
+      token: params.token,
+      kdfSalt: params.kdfSalt,
+      verifierCt: verifier.ciphertext,
+      verifierIv: verifier.iv,
+      recoveryWrappedMkCt: wrapped.ciphertext,
+      recoveryWrappedMkIv: wrapped.iv,
+      biometricWrappedMk,
+      lastSyncAt: params.resetLastSync ? 0 : vaultMeta.lastSyncAt,
+      lastSyncSuccessAt: params.resetLastSync ? null : vaultMeta.lastSyncSuccessAt
+    };
+
+    updateVaultMeta(nextMeta);
+    masterKey = key;
+
+    const { notes: loadedNotes } = await loadDecryptedNotes(key);
+    notes = loadedNotes;
+    pickInitialNote(loadedNotes);
+
+    pendingRecoveryKey = recoveryKey;
+    showAccountModal = true;
+
+    if (params.mode === 'synced') {
+      void triggerSync();
+    } else {
+      syncStatus = { state: 'idle', message: 'Lokálny E2EE trezor' };
+    }
+  }
+
+  async function handleRegister(params: {
+    apiBaseUrl: string;
+    username: string;
+    password: string;
+    inviteCode: string;
+  }) {
+    authBusy = true;
+    authError = null;
+    try {
+      const kdfSalt = generateKdfSalt();
+      const res = await apiRegister(params.apiBaseUrl, {
+        username: params.username,
+        password: params.password,
+        kdf_salt: kdfSalt,
+        invite_code: params.inviteCode
+      });
+
+      await finalizeVaultSetup({
+        mode: 'synced',
+        apiBaseUrl: params.apiBaseUrl,
+        username: params.username,
+        token: res.token,
+        kdfSalt: res.kdf_salt,
+        password: params.password,
+        resetLastSync: true
+      });
+    } catch (err) {
+      authError = err instanceof Error ? err.message : 'Registrácia zlyhala.';
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  async function handleLogin(params: {
+    apiBaseUrl: string;
+    username: string;
+    password: string;
+  }) {
+    authBusy = true;
+    authError = null;
+    try {
+      const res = await apiLogin(params.apiBaseUrl, {
+        username: params.username,
+        password: params.password
+      });
+
+      await finalizeVaultSetup({
+        mode: 'synced',
+        apiBaseUrl: params.apiBaseUrl,
+        username: params.username,
+        token: res.token,
+        kdfSalt: res.kdf_salt,
+        password: params.password,
+        resetLastSync: true
+      });
+    } catch (err) {
+      authError = err instanceof Error ? err.message : 'Prihlásenie zlyhalo.';
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  async function handleEnableLocalE2ee(password: string) {
+    authBusy = true;
+    authError = null;
+    try {
+      const kdfSalt = generateKdfSalt();
+      await finalizeVaultSetup({
+        mode: 'local',
+        apiBaseUrl: vaultMeta.apiBaseUrl,
+        username: null,
+        token: null,
+        kdfSalt,
+        password
+      });
+    } catch (err) {
+      authError = err instanceof Error ? err.message : 'Nepodarilo sa zapnúť šifrovanie.';
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  async function handleRefreshSession(password: string) {
+    if (!vaultMeta.username) return;
+    authBusy = true;
+    authError = null;
+    try {
+      const res = await apiLogin(vaultMeta.apiBaseUrl, {
+        username: vaultMeta.username,
+        password
+      });
+      updateVaultMeta({ ...vaultMeta, token: res.token });
+      await triggerSync();
+    } catch (err) {
+      authError = err instanceof Error ? err.message : 'Prihlásenie zlyhalo.';
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  async function handleUnlockPassword(password: string, enrollBiometric = false) {
+    if (!vaultMeta.kdfSalt || !vaultMeta.verifierCt || !vaultMeta.verifierIv) {
+      unlockError = 'Metadáta trezoru sú poškodené.';
+      return;
+    }
+    authBusy = true;
+    unlockError = null;
+    try {
+      const mkBytes = await deriveMasterKeyBytes(password, vaultMeta.kdfSalt);
+      const key = await importAesGcmKey(mkBytes);
+
+      const ok = await verifyMasterKey(key, vaultMeta.verifierCt, vaultMeta.verifierIv);
+      if (!ok) {
+        mkBytes.fill(0);
+        unlockError = 'Nesprávne heslo.';
+        return;
+      }
+
+      if (enrollBiometric && biometricAvailable) {
+        try {
+          const blob = await wrapMasterKeyWithBiometric(mkBytes);
+          updateVaultMeta({ ...vaultMeta, biometricWrappedMk: blob });
+        } catch {
+          // User cancelled biometric enrollment; continue with unlocked vault
+        }
+      }
+      mkBytes.fill(0);
+
+      masterKey = key;
+      const { notes: loadedNotes } = await loadDecryptedNotes(key);
+      notes = loadedNotes;
+      pickInitialNote(loadedNotes);
+
+      if (vaultMeta.mode === 'synced') {
+        void triggerSync();
+      }
+    } catch {
+      unlockError = 'Nepodarilo sa odomknúť trezor.';
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  async function handleUnlockBiometric() {
+    if (!vaultMeta.biometricWrappedMk || !vaultMeta.verifierCt || !vaultMeta.verifierIv) {
+      return;
+    }
+    authBusy = true;
+    unlockError = null;
+    try {
+      const key = await unwrapMasterKeyWithBiometric(vaultMeta.biometricWrappedMk);
+      const ok = await verifyMasterKey(key, vaultMeta.verifierCt, vaultMeta.verifierIv);
+      if (!ok) {
+        unlockError = 'Biometrický kľúč už nie je platný. Odomkni trezor heslom.';
+        updateVaultMeta({ ...vaultMeta, biometricWrappedMk: null });
+        return;
+      }
+
+      masterKey = key;
+      const { notes: loadedNotes } = await loadDecryptedNotes(key);
+      notes = loadedNotes;
+      pickInitialNote(loadedNotes);
+
+      if (vaultMeta.mode === 'synced') {
+        void triggerSync();
+      }
+    } catch {
+      unlockError = 'Odomknutie biometriou bolo zrušené alebo zlyhalo. Použi heslo.';
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  function handleDisableBiometric() {
+    updateVaultMeta({ ...vaultMeta, biometricWrappedMk: null });
+  }
+
+  async function handleUnlockRecovery(recoveryKeyInput: string) {
+    if (
+      !vaultMeta.kdfSalt ||
+      !vaultMeta.verifierCt ||
+      !vaultMeta.verifierIv ||
+      !vaultMeta.recoveryWrappedMkCt ||
+      !vaultMeta.recoveryWrappedMkIv
+    ) {
+      unlockError = 'Záložný kľúč nie je pre tento trezor dostupný.';
+      return;
+    }
+    authBusy = true;
+    unlockError = null;
+    try {
+      const key = await unwrapMasterKeyWithRecovery(
+        vaultMeta.recoveryWrappedMkCt,
+        vaultMeta.recoveryWrappedMkIv,
+        recoveryKeyInput,
+        vaultMeta.kdfSalt
+      );
+      const ok = await verifyMasterKey(key, vaultMeta.verifierCt, vaultMeta.verifierIv);
+      if (!ok) {
+        unlockError = 'Neplatný záložný kľúč.';
+        return;
+      }
+
+      masterKey = key;
+      const { notes: loadedNotes } = await loadDecryptedNotes(key);
+      notes = loadedNotes;
+      pickInitialNote(loadedNotes);
+
+      if (vaultMeta.mode === 'synced') {
+        void triggerSync();
+      }
+    } catch {
+      unlockError = 'Neplatný záložný kľúč.';
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  async function handleLockVault() {
+    if (vaultMeta.mode === 'none') return;
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    if (pendingSaveNote && masterKey) {
+      await persistNote({ ...pendingSaveNote, tags: [...pendingSaveNote.tags] }, masterKey);
+      pendingSaveNote = null;
+    }
+    if (syncDebounceTimer) {
+      clearTimeout(syncDebounceTimer);
+      syncDebounceTimer = null;
+    }
+    masterKey = null;
+    notes = [];
+    selectedNoteId = null;
+    searchQuery = '';
+    showAccountModal = false;
+    aiChatOpen = false;
+    unlockError = null;
+  }
+
+  async function handleResetOrLogout() {
+    await handleLockVault();
+    await clearEncryptedStore();
+    await clearPlainNotesStore();
+    vaultMeta = clearVaultMeta();
+    syncStatus = { state: 'idle', message: 'Lokálny režim' };
+    const seeded = await seedWelcomeNoteIfEmpty();
+    notes = seeded;
+    pickInitialNote(seeded);
+    compactView = 'list';
+  }
+
+  // ============================================================
+  // Note Persistence & Editing
+  // ============================================================
+
+  function scheduleSave(note: Note) {
+    saveStatus = 'saving';
+    if (saveTimer) clearTimeout(saveTimer);
+    const snapshot = { ...note, tags: [...note.tags] };
+    pendingSaveNote = snapshot;
+    const keySnapshot = masterKey;
+    saveTimer = setTimeout(async () => {
+      pendingSaveNote = null;
+      await persistNote(snapshot, keySnapshot);
+      saveStatus = 'saved';
+      scheduleSync();
+    }, 280);
+  }
+
+  async function saveImmediately(note: Note) {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    pendingSaveNote = null;
+    saveStatus = 'saving';
+    await persistNote({ ...note, tags: [...note.tags] }, masterKey);
+    saveStatus = 'saved';
+    scheduleSync(800);
+  }
+
+  async function handleNewNote() {
+    showTrash = false;
+    aiChatOpen = false;
+    const created = createEmptyNote({
+      tags: selectedTag ? [selectedTag] : []
+    });
+    notes = [created, ...notes];
+    selectedNoteId = created.id;
+    prefs = { ...prefs, lastSelectedNoteId: created.id, editorMode: 'write' };
+    compactView = 'editor';
+    await saveImmediately(created);
+  }
+
+  async function handleCreateNoteFromAi(title: string, content: string) {
+    showTrash = false;
+    aiChatOpen = false;
+    const created = createEmptyNote({
+      title,
+      content,
+      tags: selectedTag ? [selectedTag] : []
+    });
+    notes = [created, ...notes];
+    selectedNoteId = created.id;
+    prefs = { ...prefs, lastSelectedNoteId: created.id, editorMode: 'preview' };
+    compactView = 'editor';
+    await saveImmediately(created);
+  }
+
+  async function handleRunNoteAiAction(
+    action: AiNoteAction,
+    customInstruction?: string
+  ): Promise<{ text: string; model: string }> {
+    if (!selectedNote) {
+      throw new Error('Nie je vybraná žiadna poznámka.');
+    }
+    return runNoteAiAction(aiSettings, selectedNote, action, customInstruction);
+  }
+
+  function handleSelectNote(id: string) {
+    selectedNoteId = id;
+    prefs = { ...prefs, lastSelectedNoteId: id };
+    compactView = 'editor';
+  }
+
+  function updateSelectedNote(patch: Partial<Note>, immediate = false) {
+    if (!selectedNoteId) return;
+    const idx = notes.findIndex((n) => n.id === selectedNoteId);
+    if (idx < 0) return;
+    const updated: Note = {
+      ...notes[idx],
+      ...patch,
+      updated_at: Date.now(),
+      dirty: true
+    };
+    notes = notes.map((n, i) => (i === idx ? updated : n));
+    if (immediate) {
+      void saveImmediately(updated);
+    } else {
+      scheduleSave(updated);
+    }
+  }
+
+  async function handleTogglePin(id: string) {
+    const target = notes.find((n) => n.id === id);
+    if (!target || target.deleted) return;
+    const updated: Note = {
+      ...target,
+      pinned: !target.pinned,
+      updated_at: Date.now(),
+      dirty: true
+    };
+    notes = notes.map((n) => (n.id === id ? updated : n));
+    await saveImmediately(updated);
+  }
+
+  async function handleSoftDelete(id: string) {
+    const target = notes.find((n) => n.id === id);
+    if (!target) return;
+    const updated: Note = {
+      ...target,
+      deleted: true,
+      pinned: false,
+      updated_at: Date.now(),
+      dirty: true
+    };
+    notes = notes.map((n) => (n.id === id ? updated : n));
+    await saveImmediately(updated);
+
+    if (selectedNoteId === id) {
+      const nextNote = notes.find((n) => !n.deleted && n.id !== id) ?? null;
+      selectedNoteId = nextNote?.id ?? null;
+      if (!isWide) compactView = 'list';
+    }
+
+    if (toastTimer) clearTimeout(toastTimer);
+    undoToast = { noteId: id, title: target.title.trim() || 'Bez názvu' };
+    toastTimer = setTimeout(() => {
+      undoToast = null;
+    }, 5000);
+  }
+
+  async function handleRestoreNote(id: string) {
+    const target = notes.find((n) => n.id === id);
+    if (!target) return;
+    const updated: Note = {
+      ...target,
+      deleted: false,
+      updated_at: Date.now(),
+      dirty: true
+    };
+    notes = notes.map((n) => (n.id === id ? updated : n));
+    await saveImmediately(updated);
+    if (undoToast?.noteId === id) {
+      undoToast = null;
+    }
+    if (showTrash && notes.every((n) => !n.deleted)) {
+      showTrash = false;
+    }
+  }
+
+  async function handlePermanentDelete(id: string) {
+    notes = notes.filter((n) => n.id !== id);
+    await removeNotePermanently(id, vaultMeta.mode !== 'none');
+    if (selectedNoteId === id) {
+      selectedNoteId = filteredNotes[0]?.id ?? null;
+      if (!isWide) compactView = 'list';
+    }
+    if (showTrash && notes.every((n) => !n.deleted)) {
+      showTrash = false;
+    }
+  }
+
+  function handleToggleTheme() {
+    const order: ThemeMode[] = ['system', 'dark', 'light'];
+    const next = order[(order.indexOf(prefs.theme) + 1) % order.length];
+    prefs = { ...prefs, theme: next };
+  }
+
+  async function handleToggleEdge() {
+    const nextEdge: DockEdge = panelState.edge === 'right' ? 'left' : 'right';
+    prefs = { ...prefs, edge: nextEdge };
+    const updated = await dockWindow(nextEdge);
+    if (updated) panelState = updated;
+  }
+
+  async function handleToggleAlwaysOnTop() {
+    const next = !panelState.alwaysOnTop;
+    prefs = { ...prefs, alwaysOnTop: next };
+    const updated = await setAlwaysOnTop(next);
+    if (updated) panelState = updated;
+  }
+
+  function handleModeChange(mode: EditorViewMode) {
+    prefs = { ...prefs, editorMode: mode };
+  }
+
+  function handleGlobalKeydown(e: KeyboardEvent) {
+    if (isLocked) return;
+
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const key = e.key.toLowerCase();
+      if (key === 'n') {
+        e.preventDefault();
+        void handleNewNote();
+      } else if (key === 'k') {
+        e.preventDefault();
+        if (!isWide && compactView === 'editor') {
+          compactView = 'list';
+        }
+        queueMicrotask(() => searchInputEl?.focus());
+      } else if (key === 'e' && selectedNote) {
+        e.preventDefault();
+        const nextMode: EditorViewMode =
+          prefs.editorMode === 'preview' ? 'write' : 'preview';
+        prefs = { ...prefs, editorMode: nextMode };
+      } else if (key === 'l' && vaultMeta.mode !== 'none') {
+        e.preventDefault();
+        void handleLockVault();
+      }
+    } else if (e.key === 'Escape') {
+      if (showAccountModal && !pendingRecoveryKey) {
+        showAccountModal = false;
+      } else if (!isWide && compactView === 'editor') {
+        compactView = 'list';
+      } else if (searchQuery) {
+        searchQuery = '';
+      }
+    }
+  }
+
+  onMount(() => {
+    viewportWidth = window.innerWidth;
+    const onResize = () => {
+      viewportWidth = window.innerWidth;
+    };
+    window.addEventListener('resize', onResize);
+
+    const onOnline = () => {
+      if (vaultMeta.mode === 'synced' && masterKey) {
+        void triggerSync();
+      }
+    };
+    window.addEventListener('online', onOnline);
+
+    const syncInterval = setInterval(() => {
+      if (
+        vaultMeta.mode === 'synced' &&
+        masterKey &&
+        document.visibilityState === 'visible' &&
+        navigator.onLine
+      ) {
+        void triggerSync();
+      }
+    }, 60_000);
+
+    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    systemPrefersDark = mediaQuery.matches;
+    const onMediaChange = (e: MediaQueryListEvent) => {
+      systemPrefersDark = e.matches;
+    };
+    mediaQuery.addEventListener('change', onMediaChange);
+
+    let unlistenState: (() => void) | null = null;
+    let unlistenShown: (() => void) | null = null;
+
+    (async () => {
+      if (vaultMeta.mode === 'none') {
+        const loaded = await seedWelcomeNoteIfEmpty();
+        notes = loaded;
+        pickInitialNote(loaded);
+      }
+      loading = false;
+
+      const [state, keys] = await Promise.all([getPanelState(), getAiKeyStatus()]);
+      panelState = state;
+      aiKeyStatus = keys;
+
+      const bio = await checkBiometricAvailability(state.isDesktop);
+      biometricAvailable = bio.available;
+      biometricLabel = bio.label;
+
+      if (bio.available && vaultMeta.mode !== 'none' && vaultMeta.biometricWrappedMk) {
+        void handleUnlockBiometric();
+      }
+
+      if (state.isDesktop) {
+        if (prefs.edge !== state.edge) {
+          const docked = await dockWindow(prefs.edge);
+          if (docked) panelState = docked;
+        }
+        if (prefs.alwaysOnTop !== state.alwaysOnTop) {
+          const pinned = await setAlwaysOnTop(prefs.alwaysOnTop);
+          if (pinned) panelState = pinned;
+        }
+      }
+
+      unlistenState = await listenPanelState((next) => {
+        panelState = next;
+        prefs = { ...prefs, edge: next.edge, alwaysOnTop: next.alwaysOnTop };
+      });
+
+      unlistenShown = await listenPanelShown(() => {
+        if (!isLocked && compactView === 'list' && searchInputEl) {
+          searchInputEl.focus();
+        }
+        if (vaultMeta.mode === 'synced' && masterKey && navigator.onLine) {
+          void triggerSync();
+        }
+      });
+    })();
+
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('online', onOnline);
+      clearInterval(syncInterval);
+      mediaQuery.removeEventListener('change', onMediaChange);
+      if (unlistenState) unlistenState();
+      if (unlistenShown) unlistenShown();
+      if (saveTimer) clearTimeout(saveTimer);
+      if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+      if (toastTimer) clearTimeout(toastTimer);
+    };
+  });
+</script>
+
+<svelte:window onkeydown={handleGlobalKeydown} />
+
+<div class="app-shell" class:mobile={!panelState.isDesktop}>
+  <TopBar
+    showBack={!isWide && compactView === 'editor'}
+    locked={isLocked}
+    isDesktop={panelState.isDesktop}
+    edge={panelState.edge}
+    alwaysOnTop={panelState.alwaysOnTop}
+    theme={prefs.theme}
+    {resolvedTheme}
+    noteCount={activeNotes.length}
+    vaultMode={vaultMeta.mode}
+    {syncStatus}
+    {dirtyCount}
+    {aiActive}
+    {aiChatOpen}
+    onBack={() => (compactView = 'list')}
+    onNewNote={handleNewNote}
+    onToggleAiChat={() => (aiChatOpen = !aiChatOpen)}
+    onOpenAccount={() => {
+      authError = null;
+      showAccountModal = true;
+    }}
+    onSyncNow={() => void triggerSync()}
+    onLock={() => void handleLockVault()}
+    onToggleTheme={handleToggleTheme}
+    onToggleEdge={handleToggleEdge}
+    onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
+    onHide={() => void hideWindow()}
+  />
+
+  {#if loading}
+    <div class="loading-state">Načítavam poznámky…</div>
+  {:else if isLocked}
+    <UnlockScreen
+      {vaultMeta}
+      busy={authBusy}
+      error={unlockError}
+      {biometricAvailable}
+      {biometricLabel}
+      onUnlockPassword={(pw, enroll) => void handleUnlockPassword(pw, enroll)}
+      onUnlockRecovery={(rk) => void handleUnlockRecovery(rk)}
+      onUnlockBiometric={() => void handleUnlockBiometric()}
+      onResetVault={() => void handleResetOrLogout()}
+    />
+  {:else if aiActive && aiChatOpen && !isWide}
+    <main class="workspace">
+      <div class="editor-slot">
+        <AiChatPanel
+          settings={aiSettings}
+          allNotes={notes}
+          {filteredNotes}
+          currentNote={selectedNote}
+          onClose={() => (aiChatOpen = false)}
+          onSaveAsNote={(title, content) => void handleCreateNoteFromAi(title, content)}
+        />
+      </div>
+    </main>
+  {:else}
+    <main class="workspace" class:wide={isWide}>
+      {#if isWide || compactView === 'list'}
+        <div class="sidebar-slot">
+          <NotesList
+            notes={filteredNotes}
+            selectedId={selectedNoteId}
+            {searchQuery}
+            {selectedTag}
+            {showTrash}
+            trashCount={trashedNotes.length}
+            allTags={allTagsWithCounts}
+            bind:searchInputEl
+            onSearchChange={(v) => (searchQuery = v)}
+            onSelectTag={(t) => (selectedTag = t)}
+            onToggleTrash={(v) => (showTrash = v)}
+            onSelectNote={handleSelectNote}
+            onTogglePin={handleTogglePin}
+            onDeleteNote={handleSoftDelete}
+            onRestoreNote={handleRestoreNote}
+            onPermanentDelete={handlePermanentDelete}
+            onNewNote={handleNewNote}
+          />
+        </div>
+      {/if}
+
+      {#if isWide || compactView === 'editor'}
+        <div class="editor-slot">
+          {#if aiActive && aiChatOpen && isWide}
+            <AiChatPanel
+              settings={aiSettings}
+              allNotes={notes}
+              {filteredNotes}
+              currentNote={selectedNote}
+              onClose={() => (aiChatOpen = false)}
+              onSaveAsNote={(title, content) => void handleCreateNoteFromAi(title, content)}
+            />
+          {:else if selectedNote}
+            <NoteEditor
+              note={selectedNote}
+              mode={prefs.editorMode}
+              canSplit={canSplitEditor}
+              availableTags={allTagNames}
+              {saveStatus}
+              syncBadge={editorSyncBadge}
+              {shortcutHint}
+              {aiActive}
+              onRunAiAction={handleRunNoteAiAction}
+              onCreateNoteFromAi={(title, content) => void handleCreateNoteFromAi(title, content)}
+              onUpdateTitle={(title) => updateSelectedNote({ title })}
+              onUpdateContent={(content) => updateSelectedNote({ content })}
+              onUpdateTags={(tags) => updateSelectedNote({ tags }, true)}
+              onModeChange={handleModeChange}
+              onTogglePin={() => void handleTogglePin(selectedNote.id)}
+              onDelete={() => void handleSoftDelete(selectedNote.id)}
+              onRestore={() => void handleRestoreNote(selectedNote.id)}
+              onPermanentDelete={() => void handlePermanentDelete(selectedNote.id)}
+            />
+          {:else}
+            <div class="no-selection">
+              <p>Vyber poznámku zo zoznamu alebo vytvor novú.</p>
+              <button class="create-btn" onclick={handleNewNote}>+ Nová poznámka</button>
+            </div>
+          {/if}
+        </div>
+      {/if}
+    </main>
+  {/if}
+
+  {#if showAccountModal && !isLocked}
+    <AccountModal
+      {vaultMeta}
+      {syncStatus}
+      {dirtyCount}
+      {pendingRecoveryKey}
+      busy={authBusy}
+      error={authError}
+      {aiSettings}
+      {aiKeyStatus}
+      {biometricAvailable}
+      {biometricLabel}
+      onUpdateAiSettings={(next) => (aiSettings = next)}
+      onUpdateAiKeyStatus={(next) => (aiKeyStatus = next)}
+      onDisableBiometric={handleDisableBiometric}
+      onClose={() => (showAccountModal = false)}
+      onLogin={(p) => void handleLogin(p)}
+      onRegister={(p) => void handleRegister(p)}
+      onEnableLocalE2ee={(pw) => void handleEnableLocalE2ee(pw)}
+      onRefreshSession={(pw) => void handleRefreshSession(pw)}
+      onSyncNow={() => void triggerSync()}
+      onLockNow={() => void handleLockVault()}
+      onLogout={() => void handleResetOrLogout()}
+      onConfirmRecoverySaved={() => {
+        pendingRecoveryKey = null;
+        showAccountModal = false;
+      }}
+      onClearError={() => (authError = null)}
+    />
+  {/if}
+
+  {#if undoToast && !isLocked}
+    <div class="toast" role="status">
+      <span class="toast-text">„{undoToast.title}“ presunutá do koša</span>
+      <button
+        class="toast-undo"
+        onclick={() => undoToast && handleRestoreNote(undoToast.noteId)}
+      >
+        Späť
+      </button>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .app-shell {
+    height: 100vh;
+    height: 100dvh;
+    width: 100vw;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--bg-app);
+    border: 1px solid var(--border);
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+
+  .app-shell.mobile {
+    border: none;
+  }
+
+  .workspace {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    overflow: hidden;
+  }
+
+  .sidebar-slot {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+  }
+
+  .editor-slot {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+  }
+
+  .workspace.wide .sidebar-slot {
+    width: 280px;
+    min-width: 240px;
+    max-width: 340px;
+    flex-shrink: 0;
+    border-right: 1px solid var(--border);
+  }
+
+  .workspace.wide .editor-slot {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .loading-state,
+  .no-selection {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    color: var(--text-muted);
+    padding: 24px;
+    text-align: center;
+  }
+
+  .create-btn {
+    padding: 7px 14px;
+    border-radius: var(--radius-sm);
+    background: var(--accent);
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 550;
+  }
+
+  .create-btn:hover {
+    background: var(--accent-hover);
+  }
+
+  .toast {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: 36px;
+    margin: 0 auto;
+    max-width: 380px;
+    padding: 9px 12px;
+    border-radius: var(--radius-md);
+    background: var(--text-primary);
+    color: var(--bg-surface);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    box-shadow: var(--shadow-md);
+    font-size: 12.5px;
+    z-index: 50;
+  }
+
+  .toast-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .toast-undo {
+    font-weight: 650;
+    color: var(--accent-text);
+    background: var(--bg-surface);
+    padding: 3px 9px;
+    border-radius: 5px;
+    flex-shrink: 0;
+  }
+</style>

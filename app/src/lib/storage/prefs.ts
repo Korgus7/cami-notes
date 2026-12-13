@@ -1,0 +1,46 @@
+import type { AppPrefs } from '$lib/types';
+
+const PREFS_KEY = 'cami_notes_prefs_v1';
+
+const DEFAULT_PREFS: AppPrefs = {
+  theme: 'system',
+  edge: 'right',
+  alwaysOnTop: true,
+  editorMode: 'write',
+  lastSelectedNoteId: null
+};
+
+export function loadPrefs(): AppPrefs {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return { ...DEFAULT_PREFS };
+    const parsed = JSON.parse(raw) as Partial<AppPrefs>;
+    return {
+      theme: parsed.theme === 'dark' || parsed.theme === 'light' || parsed.theme === 'system'
+        ? parsed.theme
+        : DEFAULT_PREFS.theme,
+      edge: parsed.edge === 'left' || parsed.edge === 'right'
+        ? parsed.edge
+        : DEFAULT_PREFS.edge,
+      alwaysOnTop: typeof parsed.alwaysOnTop === 'boolean'
+        ? parsed.alwaysOnTop
+        : DEFAULT_PREFS.alwaysOnTop,
+      editorMode: parsed.editorMode === 'write' || parsed.editorMode === 'preview' || parsed.editorMode === 'split'
+        ? parsed.editorMode
+        : DEFAULT_PREFS.editorMode,
+      lastSelectedNoteId: typeof parsed.lastSelectedNoteId === 'string'
+        ? parsed.lastSelectedNoteId
+        : null
+    };
+  } catch {
+    return { ...DEFAULT_PREFS };
+  }
+}
+
+export function savePrefs(prefs: AppPrefs): void {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore quota errors
+  }
+}

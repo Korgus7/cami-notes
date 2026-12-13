@@ -1,0 +1,24 @@
+# PHP backend archive & secrets (never commit server credentials)
+notes_api.zip
+config.php
+
+# Node & SvelteKit
+app/node_modules/
+app/build/
+app/.svelte-kit/
+app/.env
+app/.env.*
+
+# Rust & Tauri build artifacts
+app/src-tauri/target/
+app/src-tauri/gen/android/
+app/src-tauri/gen/apple/
+
+# Keystores & signing secrets
+*.keystore
+*.jks
+*.p12
+
+# OS & editor files
+.DS_Store
+Thumbs.db
