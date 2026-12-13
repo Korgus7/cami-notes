@@ -1,11 +1,11 @@
 import type { AppPrefs } from '$lib/types';
 
-const PREFS_KEY = 'cami_notes_prefs_v1';
+const PREFS_KEY = 'cami_notes_prefs_v2';
 
 const DEFAULT_PREFS: AppPrefs = {
   theme: 'system',
   edge: 'right',
-  alwaysOnTop: true,
+  alwaysOnTop: false,
   editorMode: 'write',
   lastSelectedNoteId: null
 };

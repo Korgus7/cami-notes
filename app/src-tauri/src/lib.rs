@@ -19,15 +19,44 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 pub struct PanelState {
     pub edge: String,
     pub always_on_top: bool,
+    pub collapsed: bool,
     pub shortcut_active: bool,
     pub shortcut_label: String,
     pub is_desktop: bool,
 }
 
-struct AppPanelState(Mutex<PanelState>);
+struct InternalPanelState {
+    public: PanelState,
+    expanded_width_logical: u32,
+    collapsed_height_logical: u32,
+}
+
+struct AppPanelState(Mutex<InternalPanelState>);
+
+fn get_state_snapshot(app: &AppHandle) -> PanelState {
+    if let Some(state) = app.try_state::<AppPanelState>() {
+        if let Ok(guard) = state.0.lock() {
+            return guard.public.clone();
+        }
+    }
+    PanelState {
+        edge: "right".to_string(),
+        always_on_top: false,
+        collapsed: false,
+        shortcut_active: false,
+        shortcut_label: "Alt + N".to_string(),
+        is_desktop: cfg!(desktop),
+    }
+}
 
 #[cfg(desktop)]
-fn dock_main_window(app: &AppHandle, edge: &str, width_logical: Option<u32>) -> Result<(), String> {
+fn apply_window_geometry(
+    app: &AppHandle,
+    edge: &str,
+    collapsed: bool,
+    width_override: Option<u32>,
+    collapsed_height_override: Option<u32>,
+) -> Result<(), String> {
     let window = app
         .get_webview_window("main")
         .ok_or_else(|| "Main window not found".to_string())?;
@@ -41,26 +70,65 @@ fn dock_main_window(app: &AppHandle, edge: &str, width_logical: Option<u32>) -> 
     let work_area = monitor.work_area();
     let scale = monitor.scale_factor();
 
-    let min_width_px = (320.0 * scale).round() as u32;
-    let max_width_px = ((work_area.size.width as f64) * 0.85).round() as u32;
+    let (expanded_w_logical, collapsed_h_logical) = {
+        let mut expanded_w = width_override.unwrap_or(420);
+        let mut collapsed_h = collapsed_height_override.unwrap_or(320);
 
-    let desired_width_px = match width_logical {
-        Some(w) => ((w as f64) * scale).round() as u32,
-        None => window
-            .outer_size()
-            .map(|s| s.width)
-            .unwrap_or((420.0 * scale).round() as u32),
+        if let Some(state) = app.try_state::<AppPanelState>() {
+            if let Ok(mut guard) = state.0.lock() {
+                // Before collapsing, remember current logical width if currently expanded
+                if collapsed && !guard.public.collapsed {
+                    if let Ok(outer) = window.outer_size() {
+                        let current_logical = ((outer.width as f64) / scale).round() as u32;
+                        if current_logical >= 320 {
+                            guard.expanded_width_logical = current_logical;
+                        }
+                    }
+                }
+                if let Some(w) = width_override {
+                    if w >= 320 {
+                        guard.expanded_width_logical = w;
+                    }
+                }
+                if let Some(h) = collapsed_height_override {
+                    guard.collapsed_height_logical = h.clamp(140, 560);
+                }
+                guard.public.edge = if edge == "left" {
+                    "left".to_string()
+                } else {
+                    "right".to_string()
+                };
+                guard.public.collapsed = collapsed;
+                expanded_w = guard.expanded_width_logical;
+                collapsed_h = guard.collapsed_height_logical;
+            }
+        }
+        (expanded_w, collapsed_h)
     };
 
-    let width_px = desired_width_px.clamp(min_width_px, max_width_px.max(min_width_px));
-    let height_px = work_area.size.height;
+    let (width_px, height_px, y) = if collapsed {
+        let w = (36.0 * scale).round() as u32;
+        let max_h = work_area.size.height.saturating_sub(40).max(160);
+        let h = (((collapsed_h_logical as f64) * scale).round() as u32).min(max_h);
+        let centered_y =
+            work_area.position.y + ((work_area.size.height as i32 - h as i32) / 2).max(0);
+        let _ = window.set_resizable(false);
+        (w, h, centered_y)
+    } else {
+        let min_w = (320.0 * scale).round() as u32;
+        let max_w = ((work_area.size.width as f64) * 0.85).round() as u32;
+        let desired_w = ((expanded_w_logical as f64) * scale).round() as u32;
+        let w = desired_w.clamp(min_w, max_w.max(min_w));
+        let h = work_area.size.height;
+        let _ = window.set_resizable(true);
+        (w, h, work_area.position.y)
+    };
 
     let x = if edge == "left" {
         work_area.position.x
     } else {
         work_area.position.x + (work_area.size.width as i32) - (width_px as i32)
     };
-    let y = work_area.position.y;
 
     window
         .set_size(PhysicalSize::new(width_px, height_px))
@@ -69,18 +137,14 @@ fn dock_main_window(app: &AppHandle, edge: &str, width_logical: Option<u32>) -> 
         .set_position(PhysicalPosition::new(x, y))
         .map_err(|e| e.to_string())?;
 
-    if let Some(state) = app.try_state::<AppPanelState>() {
-        if let Ok(mut guard) = state.0.lock() {
-            guard.edge = if edge == "left" {
-                "left".to_string()
-            } else {
-                "right".to_string()
-            };
-        }
-    }
-
     let _ = app.emit("panel-state-changed", get_state_snapshot(app));
     Ok(())
+}
+
+#[cfg(desktop)]
+fn dock_main_window(app: &AppHandle, edge: &str, width_logical: Option<u32>) -> Result<(), String> {
+    let collapsed = get_state_snapshot(app).collapsed;
+    apply_window_geometry(app, edge, collapsed, width_logical, None)
 }
 
 #[cfg(not(desktop))]
@@ -88,26 +152,11 @@ fn dock_main_window(_app: &AppHandle, _edge: &str, _width_logical: Option<u32>) 
     Ok(())
 }
 
-fn get_state_snapshot(app: &AppHandle) -> PanelState {
-    if let Some(state) = app.try_state::<AppPanelState>() {
-        if let Ok(guard) = state.0.lock() {
-            return guard.clone();
-        }
-    }
-    PanelState {
-        edge: "right".to_string(),
-        always_on_top: true,
-        shortcut_active: false,
-        shortcut_label: "Alt + N".to_string(),
-        is_desktop: cfg!(desktop),
-    }
-}
-
 #[cfg(desktop)]
-fn show_main_window(app: &AppHandle) {
+fn show_and_expand_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let edge = get_state_snapshot(app).edge;
-        let _ = dock_main_window(app, &edge, None);
+        let _ = apply_window_geometry(app, &edge, false, None, None);
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -116,14 +165,25 @@ fn show_main_window(app: &AppHandle) {
 }
 
 #[cfg(desktop)]
+fn collapse_main_window(app: &AppHandle, height_logical: Option<u32>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let edge = get_state_snapshot(app).edge;
+        let _ = apply_window_geometry(app, &edge, true, None, height_logical);
+        let _ = window.show();
+    }
+}
+
+#[cfg(desktop)]
 fn toggle_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let is_visible = window.is_visible().unwrap_or(false);
         let is_minimized = window.is_minimized().unwrap_or(false);
-        if is_visible && !is_minimized {
-            let _ = window.hide();
+        let state = get_state_snapshot(app);
+
+        if !is_visible || is_minimized || state.collapsed {
+            show_and_expand_window(app);
         } else {
-            show_main_window(app);
+            collapse_main_window(app, None);
         }
     }
 }
@@ -133,10 +193,11 @@ fn get_panel_state(state: State<'_, AppPanelState>) -> PanelState {
     state
         .0
         .lock()
-        .map(|s| s.clone())
+        .map(|s| s.public.clone())
         .unwrap_or(PanelState {
             edge: "right".to_string(),
-            always_on_top: true,
+            always_on_top: false,
+            collapsed: false,
             shortcut_active: false,
             shortcut_label: "Alt + N".to_string(),
             is_desktop: cfg!(desktop),
@@ -146,6 +207,31 @@ fn get_panel_state(state: State<'_, AppPanelState>) -> PanelState {
 #[tauri::command]
 fn dock_window(app: AppHandle, edge: String, width: Option<u32>) -> Result<PanelState, String> {
     dock_main_window(&app, &edge, width)?;
+    Ok(get_state_snapshot(&app))
+}
+
+#[tauri::command]
+fn set_panel_collapsed(
+    app: AppHandle,
+    collapsed: bool,
+    tab_strip_height: Option<u32>,
+) -> Result<PanelState, String> {
+    #[cfg(desktop)]
+    {
+        let edge = get_state_snapshot(&app).edge;
+        apply_window_geometry(&app, &edge, collapsed, None, tab_strip_height)?;
+        if !collapsed {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            let _ = app.emit("panel-shown", ());
+        }
+    }
+    #[cfg(not(desktop))]
+    let _ = (collapsed, tab_strip_height);
+
     Ok(get_state_snapshot(&app))
 }
 
@@ -161,7 +247,7 @@ fn set_always_on_top(app: AppHandle, always_on_top: bool) -> Result<PanelState, 
     }
     if let Some(state) = app.try_state::<AppPanelState>() {
         if let Ok(mut guard) = state.0.lock() {
-            guard.always_on_top = always_on_top;
+            guard.public.always_on_top = always_on_top;
         }
     }
     let snapshot = get_state_snapshot(&app);
@@ -193,8 +279,11 @@ fn quit_app(app: AppHandle) {
 
 #[cfg(desktop)]
 fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    // 1. Dock side panel to right edge on startup
-    let _ = dock_main_window(app.handle(), "right", Some(420));
+    // 1. Dock side panel to right edge on startup (expanded, alwaysOnTop = false)
+    let _ = apply_window_geometry(app.handle(), "right", false, Some(420), None);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_always_on_top(false);
+    }
 
     // 2. Intercept window close -> hide to System Tray
     if let Some(window) = app.get_webview_window("main") {
@@ -208,10 +297,16 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
     }
 
     // 3. System Tray icon & menu
-    let toggle_item = MenuItem::with_id(app, "toggle", "Zobraziť / Skryť (Alt+N)", true, None::<&str>)?;
-    let dock_right_item = MenuItem::with_id(app, "dock_right", "Pripnúť k pravému okraju", true, None::<&str>)?;
-    let dock_left_item = MenuItem::with_id(app, "dock_left", "Pripnúť k ľavému okraju", true, None::<&str>)?;
-    let pin_top_item = CheckMenuItem::with_id(app, "always_on_top", "Vždy navrchu", true, true, None::<&str>)?;
+    let toggle_item =
+        MenuItem::with_id(app, "toggle", "Rozbaliť / Zasunúť (Alt+N)", true, None::<&str>)?;
+    let hide_tray_item =
+        MenuItem::with_id(app, "hide_tray", "Skryť úplne do lišty", true, None::<&str>)?;
+    let dock_right_item =
+        MenuItem::with_id(app, "dock_right", "Pripnúť k pravému okraju", true, None::<&str>)?;
+    let dock_left_item =
+        MenuItem::with_id(app, "dock_left", "Pripnúť k ľavému okraju", true, None::<&str>)?;
+    let pin_top_item =
+        CheckMenuItem::with_id(app, "always_on_top", "Vždy navrchu", true, false, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "Ukončiť", true, None::<&str>)?;
 
@@ -219,6 +314,7 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
         app,
         &[
             &toggle_item,
+            &hide_tray_item,
             &dock_right_item,
             &dock_left_item,
             &pin_top_item,
@@ -234,13 +330,16 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "toggle" => toggle_main_window(app),
+            "hide_tray" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
             "dock_right" => {
                 let _ = dock_main_window(app, "right", None);
-                show_main_window(app);
             }
             "dock_left" => {
                 let _ = dock_main_window(app, "left", None);
-                show_main_window(app);
             }
             "always_on_top" => {
                 let next = !get_state_snapshot(app).always_on_top;
@@ -250,7 +349,7 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
                 }
                 if let Some(state) = app.try_state::<AppPanelState>() {
                     if let Ok(mut guard) = state.0.lock() {
-                        guard.always_on_top = next;
+                        guard.public.always_on_top = next;
                     }
                 }
                 let _ = app.emit("panel-state-changed", get_state_snapshot(app));
@@ -295,7 +394,7 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
 
     if let Some(state) = app.try_state::<AppPanelState>() {
         if let Ok(mut guard) = state.0.lock() {
-            guard.shortcut_active = shortcut_active;
+            guard.public.shortcut_active = shortcut_active;
         }
     }
 
@@ -304,12 +403,17 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let initial_state = AppPanelState(Mutex::new(PanelState {
-        edge: "right".to_string(),
-        always_on_top: true,
-        shortcut_active: false,
-        shortcut_label: "Alt + N".to_string(),
-        is_desktop: cfg!(desktop),
+    let initial_state = AppPanelState(Mutex::new(InternalPanelState {
+        public: PanelState {
+            edge: "right".to_string(),
+            always_on_top: false,
+            collapsed: false,
+            shortcut_active: false,
+            shortcut_label: "Alt + N".to_string(),
+            is_desktop: cfg!(desktop),
+        },
+        expanded_width_logical: 420,
+        collapsed_height_logical: 320,
     }));
 
     #[allow(unused_mut)]
@@ -331,6 +435,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_panel_state,
             dock_window,
+            set_panel_collapsed,
             set_always_on_top,
             hide_window,
             toggle_window,

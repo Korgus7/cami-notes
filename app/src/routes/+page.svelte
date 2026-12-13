@@ -41,7 +41,8 @@
     hideWindow,
     listenPanelShown,
     listenPanelState,
-    setAlwaysOnTop
+    setAlwaysOnTop,
+    setPanelCollapsed
   } from '$lib/tauri/panel';
   import {
     checkBiometricAvailability,
@@ -57,6 +58,7 @@
   import UnlockScreen from '$lib/components/UnlockScreen.svelte';
   import AccountModal from '$lib/components/AccountModal.svelte';
   import AiChatPanel from '$lib/components/AiChatPanel.svelte';
+  import PeekingTabs from '$lib/components/PeekingTabs.svelte';
 
   let notes = $state<Note[]>([]);
   let loading = $state(true);
@@ -74,7 +76,8 @@
 
   let panelState = $state<PanelState>({
     edge: 'right',
-    alwaysOnTop: true,
+    alwaysOnTop: false,
+    collapsed: false,
     shortcutActive: false,
     shortcutLabel: 'Alt + N',
     isDesktop: false
@@ -198,6 +201,11 @@
   });
 
   $effect(() => {
+    document.documentElement.dataset.collapsed =
+      panelState.isDesktop && panelState.collapsed ? 'true' : 'false';
+  });
+
+  $effect(() => {
     savePrefs(prefs);
   });
 
@@ -240,7 +248,7 @@
     }, delayMs);
   }
 
-  async function triggerSync(): Promise<void> {
+  async function triggerSync(forceFullPull = false): Promise<void> {
     if (vaultMeta.mode !== 'synced' || !masterKey || !vaultMeta.token) return;
     if (syncInFlight) {
       syncQueued = true;
@@ -251,7 +259,7 @@
     syncStatus = { state: 'syncing', message: 'Synchronizujem…' };
 
     try {
-      const result = await runBidirectionalSync(vaultMeta, masterKey);
+      const result = await runBidirectionalSync(vaultMeta, masterKey, { forceFullPull });
 
       // Merge remote winners into in-memory notes without dropping concurrent edits
       if (result.updatedNotes.length > 0 || result.pushedCount > 0) {
@@ -285,11 +293,18 @@
         lastSyncSuccessAt: result.syncedAt
       });
 
-      syncStatus = {
-        state: 'synced',
-        message: 'Synchronizované',
-        at: result.syncedAt
-      };
+      if (result.decryptFailedCount > 0) {
+        syncStatus = {
+          state: 'error',
+          message: `Nepodarilo sa dešifrovať ${result.decryptFailedCount} pozn.`
+        };
+      } else {
+        syncStatus = {
+          state: 'synced',
+          message: 'Synchronizované',
+          at: result.syncedAt
+        };
+      }
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.isNetworkError) {
@@ -823,6 +838,38 @@
     if (updated) panelState = updated;
   }
 
+  function estimateTabStripHeight(): number {
+    const tagCount = isLocked ? 0 : Math.min(allTagNames.length, 3);
+    const plusHeight = isLocked ? 0 : 42;
+    return 112 + tagCount * 82 + plusHeight;
+  }
+
+  async function handleCollapseToTabs() {
+    const updated = await setPanelCollapsed(true, estimateTabStripHeight());
+    if (updated) panelState = updated;
+  }
+
+  async function handleExpandFromTabs(options?: { tag?: string | null; newNote?: boolean }) {
+    const updated = await setPanelCollapsed(false);
+    if (updated) panelState = updated;
+
+    if (isLocked) return;
+
+    if (options?.newNote) {
+      await handleNewNote();
+      return;
+    }
+
+    showTrash = false;
+    aiChatOpen = false;
+    if (options && 'tag' in options) {
+      selectedTag = options.tag ?? null;
+    }
+    if (!isWide) {
+      compactView = 'list';
+    }
+  }
+
   function handleModeChange(mode: EditorViewMode) {
     prefs = { ...prefs, editorMode: mode };
   }
@@ -958,6 +1005,16 @@
 
 <svelte:window onkeydown={handleGlobalKeydown} />
 
+{#if panelState.isDesktop && panelState.collapsed}
+  <PeekingTabs
+    edge={panelState.edge}
+    locked={isLocked}
+    topTags={allTagNames}
+    onOpenAll={() => void handleExpandFromTabs({ tag: null })}
+    onOpenTag={(tag) => void handleExpandFromTabs({ tag })}
+    onNewNote={() => void handleExpandFromTabs({ newNote: true })}
+  />
+{:else}
 <div class="app-shell" class:mobile={!panelState.isDesktop}>
   <TopBar
     showBack={!isWide && compactView === 'editor'}
@@ -980,11 +1037,12 @@
       authError = null;
       showAccountModal = true;
     }}
-    onSyncNow={() => void triggerSync()}
+    onSyncNow={() => void triggerSync(true)}
     onLock={() => void handleLockVault()}
     onToggleTheme={handleToggleTheme}
     onToggleEdge={handleToggleEdge}
     onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
+    onCollapse={() => void handleCollapseToTabs()}
     onHide={() => void hideWindow()}
   />
 
@@ -1067,6 +1125,7 @@
               onUpdateTitle={(title) => updateSelectedNote({ title })}
               onUpdateContent={(content) => updateSelectedNote({ content })}
               onUpdateTags={(tags) => updateSelectedNote({ tags }, true)}
+              onUpdateColor={(color) => updateSelectedNote({ color }, true)}
               onModeChange={handleModeChange}
               onTogglePin={() => void handleTogglePin(selectedNote.id)}
               onDelete={() => void handleSoftDelete(selectedNote.id)}
@@ -1104,7 +1163,7 @@
       onRegister={(p) => void handleRegister(p)}
       onEnableLocalE2ee={(pw) => void handleEnableLocalE2ee(pw)}
       onRefreshSession={(pw) => void handleRefreshSession(pw)}
-      onSyncNow={() => void triggerSync()}
+      onSyncNow={() => void triggerSync(true)}
       onLockNow={() => void handleLockVault()}
       onLogout={() => void handleResetOrLogout()}
       onConfirmRecoverySaved={() => {
@@ -1127,6 +1186,7 @@
     </div>
   {/if}
 </div>
+{/if}
 
 <style>
   .app-shell {

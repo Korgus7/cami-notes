@@ -16,13 +16,16 @@ export interface SyncResult {
   updatedNotes: Note[];
 }
 
+const CLOCK_SKEW_OVERLAP_MS = 5 * 60 * 1000;
+
 /**
  * Bidirectional offline-first E2EE sync with PHP backend (`sync.php`).
  * Conflict resolution: last-write-wins based on `updated_at` (epoch ms).
  */
 export async function runBidirectionalSync(
   meta: VaultMeta,
-  masterKey: CryptoKey
+  masterKey: CryptoKey,
+  options: { forceFullPull?: boolean } = {}
 ): Promise<SyncResult> {
   if (meta.mode !== 'synced' || !meta.token) {
     throw new Error('Synchronizácia nie je pripojená k účtu');
@@ -34,8 +37,11 @@ export async function runBidirectionalSync(
     localRecords.map((r) => [r.id, r])
   );
 
-  // 2. PULL remote changes newer than lastSyncAt
-  const pullRes = await apiSyncPull(meta.apiBaseUrl, meta.token, meta.lastSyncAt);
+  // 2. PULL remote changes (with 5-min clock-skew overlap, or full pull on manual sync)
+  const sinceMs = options.forceFullPull
+    ? 0
+    : Math.max(0, meta.lastSyncAt - CLOCK_SKEW_OVERLAP_MS);
+  const pullRes = await apiSyncPull(meta.apiBaseUrl, meta.token, sinceMs);
   let maxRemoteUpdatedAt = meta.lastSyncAt;
 
   const toPersistLocally: EncryptedNoteRecord[] = [];

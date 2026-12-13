@@ -30,6 +30,22 @@
   --radius-md: 10px;
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
   --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.12);
+
+  /* Note background colors (light theme) */
+  --note-yellow-bg: #fef9c3;
+  --note-yellow-border: #fde047;
+  --note-blue-bg: #e0f2fe;
+  --note-blue-border: #7dd3fc;
+  --note-green-bg: #dcfce7;
+  --note-green-border: #86efac;
+  --note-pink-bg: #fce7f3;
+  --note-pink-border: #f9a8d4;
+  --note-purple-bg: #f3e8ff;
+  --note-purple-border: #d8b4fe;
+  --note-orange-bg: #ffedd5;
+  --note-orange-border: #fdba74;
+  --note-gray-bg: #e5e7eb;
+  --note-gray-border: #cbd5e1;
 }
 
 :root[data-theme='dark'] {
@@ -59,6 +75,52 @@
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.45);
+
+  /* Note background colors (dark theme - rich muted tints for high text contrast) */
+  --note-yellow-bg: #362f18;
+  --note-yellow-border: #6b5a22;
+  --note-blue-bg: #172a3a;
+  --note-blue-border: #285272;
+  --note-green-bg: #163022;
+  --note-green-border: #276042;
+  --note-pink-bg: #361b2a;
+  --note-pink-border: #6c3050;
+  --note-purple-bg: #291e3a;
+  --note-purple-border: #523978;
+  --note-orange-bg: #382416;
+  --note-orange-border: #734424;
+  --note-gray-bg: #252933;
+  --note-gray-border: #3d4456;
+}
+
+/* Shared note tint classes for cards & editor */
+.note-tint-yellow {
+  --note-bg: var(--note-yellow-bg);
+  --note-border: var(--note-yellow-border);
+}
+.note-tint-blue {
+  --note-bg: var(--note-blue-bg);
+  --note-border: var(--note-blue-border);
+}
+.note-tint-green {
+  --note-bg: var(--note-green-bg);
+  --note-border: var(--note-green-border);
+}
+.note-tint-pink {
+  --note-bg: var(--note-pink-bg);
+  --note-border: var(--note-pink-border);
+}
+.note-tint-purple {
+  --note-bg: var(--note-purple-bg);
+  --note-border: var(--note-purple-border);
+}
+.note-tint-orange {
+  --note-bg: var(--note-orange-bg);
+  --note-border: var(--note-orange-border);
+}
+.note-tint-gray {
+  --note-bg: var(--note-gray-bg);
+  --note-border: var(--note-gray-border);
 }
 
 *,
@@ -83,6 +145,11 @@ body {
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
   user-select: none;
+}
+
+:root[data-collapsed='true'],
+:root[data-collapsed='true'] body {
+  background: transparent !important;
 }
 
 button,

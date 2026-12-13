@@ -1,6 +1,15 @@
 export type DockEdge = 'right' | 'left';
 export type ThemeMode = 'system' | 'dark' | 'light';
 export type EditorViewMode = 'write' | 'preview' | 'split';
+export type NoteColor =
+  | 'default'
+  | 'yellow'
+  | 'blue'
+  | 'green'
+  | 'pink'
+  | 'purple'
+  | 'orange'
+  | 'gray';
 
 /**
  * Decrypted note kept in memory while the vault is unlocked.
@@ -12,6 +21,7 @@ export interface Note {
   content: string;
   tags: string[];
   pinned: boolean;
+  color?: NoteColor;
   created_at: number;
   updated_at: number;
   deleted: boolean;
@@ -39,6 +49,7 @@ export interface NoteCipherPayload {
   content: string;
   tags: string[];
   pinned: boolean;
+  color?: NoteColor;
   created_at: number;
 }
 
@@ -71,6 +82,7 @@ export type SyncStatus =
 export interface PanelState {
   edge: DockEdge;
   alwaysOnTop: boolean;
+  collapsed: boolean;
   shortcutActive: boolean;
   shortcutLabel: string;
   isDesktop: boolean;

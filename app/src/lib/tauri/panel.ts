@@ -15,7 +15,8 @@ export async function getPanelState(): Promise<PanelState> {
   if (!runningInTauri()) {
     return {
       edge: 'right',
-      alwaysOnTop: true,
+      alwaysOnTop: false,
+      collapsed: false,
       shortcutActive: false,
       shortcutLabel: 'Alt + N',
       isDesktop: false
@@ -27,6 +28,17 @@ export async function getPanelState(): Promise<PanelState> {
 export async function dockWindow(edge: DockEdge, width?: number): Promise<PanelState | null> {
   if (!runningInTauri()) return null;
   return invoke<PanelState>('dock_window', { edge, width: width ?? null });
+}
+
+export async function setPanelCollapsed(
+  collapsed: boolean,
+  tabStripHeight?: number
+): Promise<PanelState | null> {
+  if (!runningInTauri()) return null;
+  return invoke<PanelState>('set_panel_collapsed', {
+    collapsed,
+    tabStripHeight: tabStripHeight ?? null
+  });
 }
 
 export async function setAlwaysOnTop(alwaysOnTop: boolean): Promise<PanelState | null> {

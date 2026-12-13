@@ -110,6 +110,10 @@ jobs:
         working-directory: app
         run: npm run tauri -- android init --ci --skip-targets-install
 
+      - name: Generate Android launcher icons from yellow notebook icon
+        working-directory: app
+        run: npm run tauri -- icon app-icon.png
+
       - name: Build Android APK (arm64)
         working-directory: app
         run: npm run tauri -- android build --apk --target aarch64 --ci

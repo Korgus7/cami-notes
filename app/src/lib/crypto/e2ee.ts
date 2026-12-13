@@ -224,6 +224,7 @@ export async function encryptNote(
     content: note.content,
     tags: note.tags,
     pinned: note.pinned,
+    color: note.color && note.color !== 'default' ? note.color : undefined,
     created_at: note.created_at
   };
 
@@ -261,6 +262,7 @@ export async function decryptNote(
       ? parsed.tags.filter((t): t is string => typeof t === 'string')
       : [],
     pinned: Boolean(parsed.pinned),
+    color: parsed.color ?? 'default',
     created_at: typeof parsed.created_at === 'number' ? parsed.created_at : record.updated_at,
     updated_at: Number(record.updated_at),
     deleted: Boolean(record.deleted),

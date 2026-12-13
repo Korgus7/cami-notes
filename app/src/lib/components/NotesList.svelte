@@ -69,46 +69,48 @@
     {/if}
   </div>
 
-  <div class="tag-strip" role="tablist" aria-label="Filter štítkov">
-    <button
-      class="tag-pill"
-      class:active={!showTrash && selectedTag === null}
-      onclick={() => {
-        onToggleTrash(false);
-        onSelectTag(null);
-      }}
-    >
-      Všetky
-    </button>
-
-    {#each allTags as { tag, count } (tag)}
+  {#if allTags.length > 0 || trashCount > 0 || showTrash}
+    <div class="tag-strip" role="tablist" aria-label="Filter štítkov">
       <button
         class="tag-pill"
-        class:active={!showTrash && selectedTag === tag}
+        class:active={!showTrash && selectedTag === null}
         onclick={() => {
           onToggleTrash(false);
-          onSelectTag(selectedTag === tag ? null : tag);
-        }}
-      >
-        #{tag}
-        <span class="tag-count">{count}</span>
-      </button>
-    {/each}
-
-    {#if trashCount > 0 || showTrash}
-      <button
-        class="tag-pill trash-pill"
-        class:active={showTrash}
-        onclick={() => {
           onSelectTag(null);
-          onToggleTrash(!showTrash);
         }}
       >
-        Kôš
-        <span class="tag-count">{trashCount}</span>
+        Všetky
       </button>
-    {/if}
-  </div>
+
+      {#each allTags as { tag, count } (tag)}
+        <button
+          class="tag-pill"
+          class:active={!showTrash && selectedTag === tag}
+          onclick={() => {
+            onToggleTrash(false);
+            onSelectTag(selectedTag === tag ? null : tag);
+          }}
+        >
+          #{tag}
+          <span class="tag-count">{count}</span>
+        </button>
+      {/each}
+
+      {#if trashCount > 0 || showTrash}
+        <button
+          class="tag-pill trash-pill"
+          class:active={showTrash}
+          onclick={() => {
+            onSelectTag(null);
+            onToggleTrash(!showTrash);
+          }}
+        >
+          Kôš
+          <span class="tag-count">{trashCount}</span>
+        </button>
+      {/if}
+    </div>
+  {/if}
 
   <div class="notes-scroll">
     {#if notes.length === 0}
@@ -138,7 +140,8 @@
       <ul class="note-list">
         {#each notes as note (note.id)}
           {@const snippet = extractPreviewSnippet(note.content)}
-          <li class="note-item" class:selected={selectedId === note.id}>
+          {@const tintClass = note.color && note.color !== 'default' ? `note-tint-${note.color}` : ''}
+          <li class="note-item {tintClass}" class:has-tint={Boolean(tintClass)} class:selected={selectedId === note.id}>
             <div
               class="note-card"
               role="button"
@@ -381,6 +384,11 @@
     transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
   }
 
+  .note-item.has-tint {
+    background: var(--note-bg);
+    border-color: var(--note-border);
+  }
+
   .note-item:hover {
     border-color: var(--border-strong);
     box-shadow: var(--shadow-sm);
@@ -389,6 +397,12 @@
   .note-item.selected {
     border-color: var(--accent);
     background: var(--bg-active);
+  }
+
+  .note-item.has-tint.selected {
+    background: var(--note-bg);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
   }
 
   .note-card {

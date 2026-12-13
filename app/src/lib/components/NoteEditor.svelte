@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { EditorViewMode, Note } from '$lib/types';
+  import type { EditorViewMode, Note, NoteColor } from '$lib/types';
   import type { AiNoteAction } from '$lib/ai/types';
   import { normalizeTag } from '$lib/storage/notesDb';
   import {
@@ -8,6 +8,17 @@
     toggleCheckboxInMarkdown
   } from '$lib/utils/markdown';
   import { openExternalUrl } from '$lib/tauri/panel';
+
+  const NOTE_COLORS: Array<{ id: NoteColor; label: string; swatch: string }> = [
+    { id: 'default', label: 'Predvolená', swatch: 'var(--bg-surface)' },
+    { id: 'yellow', label: 'Žltá', swatch: '#facc15' },
+    { id: 'orange', label: 'Oranžová', swatch: '#fb923c' },
+    { id: 'pink', label: 'Ružová', swatch: '#f472b6' },
+    { id: 'purple', label: 'Fialová', swatch: '#c084fc' },
+    { id: 'blue', label: 'Modrá', swatch: '#38bdf8' },
+    { id: 'green', label: 'Zelená', swatch: '#4ade80' },
+    { id: 'gray', label: 'Sivá', swatch: '#94a3b8' }
+  ];
 
   interface Props {
     note: Note;
@@ -26,6 +37,7 @@
     onUpdateTitle: (title: string) => void;
     onUpdateContent: (content: string) => void;
     onUpdateTags: (tags: string[]) => void;
+    onUpdateColor: (color: NoteColor) => void;
     onModeChange: (mode: EditorViewMode) => void;
     onTogglePin: () => void;
     onDelete: () => void;
@@ -47,6 +59,7 @@
     onUpdateTitle,
     onUpdateContent,
     onUpdateTags,
+    onUpdateColor,
     onModeChange,
     onTogglePin,
     onDelete,
@@ -56,6 +69,14 @@
 
   let tagDraft = $state('');
   let textareaEl = $state<HTMLTextAreaElement | null>(null);
+  let showColorPicker = $state(false);
+
+  const noteTintClass = $derived(
+    note.color && note.color !== 'default' ? `note-tint-${note.color}` : ''
+  );
+  const currentSwatch = $derived(
+    NOTE_COLORS.find((c) => c.id === (note.color ?? 'default'))?.swatch ?? 'var(--bg-surface)'
+  );
 
   // Optional AI note action state (only used when aiActive === true)
   let aiLoading = $state(false);
@@ -74,6 +95,7 @@
       aiResult = null;
       aiError = null;
       showCustomPrompt = false;
+      showColorPicker = false;
       previousContentForUndo = null;
     }
   });
@@ -264,7 +286,7 @@
   }
 </script>
 
-<section class="editor-pane">
+<section class="editor-pane {noteTintClass}" class:has-tint={Boolean(noteTintClass)}>
   {#if note.deleted}
     <div class="trash-banner">
       <span>Táto poznámka je v koši.</span>
@@ -288,6 +310,15 @@
     <div class="head-actions">
       {#if !note.deleted}
         <button
+          type="button"
+          class="head-btn color-trigger"
+          class:active={showColorPicker}
+          onclick={() => (showColorPicker = !showColorPicker)}
+          title="Farba pozadia poznámky"
+        >
+          <span class="color-dot-preview" style="background: {currentSwatch}"></span>
+        </button>
+        <button
           class="head-btn"
           class:pinned={note.pinned}
           onclick={onTogglePin}
@@ -303,6 +334,27 @@
       {/if}
     </div>
   </div>
+
+  {#if showColorPicker && !note.deleted}
+    <div class="color-picker-row" role="group" aria-label="Farba pozadia poznámky">
+      {#each NOTE_COLORS as c (c.id)}
+        <button
+          type="button"
+          class="color-swatch"
+          class:selected={(note.color ?? 'default') === c.id}
+          class:is-default={c.id === 'default'}
+          style="--swatch: {c.swatch}"
+          title={c.label}
+          onclick={() => {
+            onUpdateColor(c.id);
+            showColorPicker = false;
+          }}
+        >
+          {#if c.id === 'default'}×{/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
 
   <div class="tags-row">
     {#each note.tags as tag (tag)}
@@ -540,6 +592,60 @@
     height: 100%;
     min-height: 0;
     background: var(--bg-surface);
+    transition: background-color 0.16s ease;
+  }
+
+  .editor-pane.has-tint {
+    background: var(--note-bg);
+  }
+
+  .editor-pane.has-tint .md-textarea,
+  .editor-pane.has-tint .md-preview {
+    background: transparent;
+  }
+
+  .color-dot-preview {
+    width: 14px;
+    height: 14px;
+    border-radius: 999px;
+    border: 1.5px solid var(--border-strong);
+    display: inline-block;
+  }
+
+  .head-btn.active {
+    background: var(--bg-hover);
+  }
+
+  .color-picker-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 14px 8px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+
+  .color-swatch {
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    background: var(--swatch);
+    border: 1.5px solid rgba(15, 23, 42, 0.22);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    line-height: 1;
+    color: var(--text-muted);
+    transition: transform 0.12s ease, box-shadow 0.12s ease;
+  }
+
+  .color-swatch:hover {
+    transform: scale(1.12);
+  }
+
+  .color-swatch.selected {
+    box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 4px var(--accent);
   }
 
   .trash-banner {
