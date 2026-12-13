@@ -24,6 +24,7 @@ export interface Note {
   tags: string[];
   pinned: boolean;
   secret?: boolean;
+  purged?: boolean;
   color?: NoteColor;
   attachments?: NoteAttachment[];
   reminder_at?: number | null;
@@ -55,6 +56,7 @@ export interface NoteCipherPayload {
   tags: string[];
   pinned: boolean;
   secret?: boolean;
+  purged?: boolean;
   color?: NoteColor;
   attachments?: NoteAttachment[];
   reminder_at?: number | null;

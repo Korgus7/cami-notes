@@ -155,13 +155,13 @@
       : prefs.theme
   );
 
-  const activeNotes = $derived(notes.filter((n) => !n.deleted));
+  const activeNotes = $derived(notes.filter((n) => !n.deleted && !n.purged));
   const sortedActiveNotes = $derived(
     [...activeNotes].sort((a, b) =>
       a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : b.updated_at - a.updated_at
     )
   );
-  const trashedNotes = $derived(notes.filter((n) => n.deleted));
+  const trashedNotes = $derived(notes.filter((n) => n.deleted && !n.purged));
   const dirtyCount = $derived(notes.filter((n) => n.dirty).length);
 
   const allTagsWithCounts = $derived.by(() => {
@@ -207,11 +207,11 @@
   });
 
   const selectedNote = $derived(
-    notes.find((n) => n.id === selectedNoteId) ?? null
+    notes.find((n) => n.id === selectedNoteId && !n.purged) ?? null
   );
 
   const ringingNotes = $derived(
-    notes.filter((n) => !n.deleted && ringingNoteIds.includes(n.id))
+    notes.filter((n) => !n.deleted && !n.purged && ringingNoteIds.includes(n.id))
   );
 
   const shortcutHint = $derived(
@@ -268,7 +268,7 @@
 
   function pickInitialNote(list: Note[]) {
     const sorted = list
-      .filter((n) => !n.deleted)
+      .filter((n) => !n.deleted && !n.purged)
       .sort((a, b) => (a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : b.updated_at - a.updated_at));
     const preferred =
       prefs.lastSelectedNoteId &&
@@ -330,7 +330,7 @@
         }
 
         notes = Array.from(byId.values());
-        if (!selectedNoteId) {
+        if (!selectedNoteId || byId.get(selectedNoteId)?.purged) {
           pickInitialNote(notes);
         }
       }
@@ -907,19 +907,19 @@
 
   async function handleSoftDelete(id: string) {
     const target = notes.find((n) => n.id === id);
-    if (!target) return;
+    if (!target || target.purged) return;
     const updated: Note = {
       ...target,
       deleted: true,
       pinned: false,
-      updated_at: Date.now(),
+      updated_at: Math.max(Date.now(), target.updated_at + 1),
       dirty: true
     };
     notes = notes.map((n) => (n.id === id ? updated : n));
     await saveImmediately(updated);
 
     if (selectedNoteId === id) {
-      const nextNote = notes.find((n) => !n.deleted && n.id !== id) ?? null;
+      const nextNote = notes.find((n) => !n.deleted && !n.purged && n.id !== id) ?? null;
       selectedNoteId = nextNote?.id ?? null;
       if (!isWide) compactView = 'list';
     }
@@ -933,11 +933,11 @@
 
   async function handleRestoreNote(id: string) {
     const target = notes.find((n) => n.id === id);
-    if (!target) return;
+    if (!target || target.purged) return;
     const updated: Note = {
       ...target,
       deleted: false,
-      updated_at: Date.now(),
+      updated_at: Math.max(Date.now(), target.updated_at + 1),
       dirty: true
     };
     notes = notes.map((n) => (n.id === id ? updated : n));
@@ -945,21 +945,90 @@
     if (undoToast?.noteId === id) {
       undoToast = null;
     }
-    if (showTrash && notes.every((n) => !n.deleted)) {
+    if (showTrash && notes.every((n) => !n.deleted || n.purged)) {
       showTrash = false;
     }
   }
 
   async function handlePermanentDelete(id: string) {
-    notes = notes.filter((n) => n.id !== id);
-    await removeNotePermanently(id, vaultMeta.mode !== 'none');
+    const target = notes.find((n) => n.id === id);
+    if (!target) return;
+
+    if (vaultMeta.mode === 'synced' && masterKey) {
+      // Wipe all content & attachments and push a tiny encrypted tombstone so server & other devices purge it too
+      const tombstone: Note = {
+        ...target,
+        title: '',
+        content: '',
+        tags: [],
+        pinned: false,
+        secret: false,
+        color: 'default',
+        attachments: [],
+        reminder_at: null,
+        deleted: true,
+        purged: true,
+        updated_at: Math.max(Date.now(), target.updated_at + 1),
+        dirty: true
+      };
+      notes = notes.map((n) => (n.id === id ? tombstone : n));
+      await saveImmediately(tombstone);
+    } else {
+      notes = notes.filter((n) => n.id !== id);
+      await removeNotePermanently(id, vaultMeta.mode !== 'none');
+    }
+
     if (selectedNoteId === id) {
       selectedNoteId = filteredNotes[0]?.id ?? null;
       if (!isWide) compactView = 'list';
     }
-    if (showTrash && notes.every((n) => !n.deleted)) {
+    if (showTrash && notes.every((n) => !n.deleted || n.purged)) {
       showTrash = false;
     }
+  }
+
+  async function handleEmptyTrash() {
+    const toPurge = trashedNotes;
+    if (toPurge.length === 0) return;
+
+    if (vaultMeta.mode === 'synced' && masterKey) {
+      const now = Date.now();
+      const purgeById = new Map<string, Note>();
+      for (const target of toPurge) {
+        purgeById.set(target.id, {
+          ...target,
+          title: '',
+          content: '',
+          tags: [],
+          pinned: false,
+          secret: false,
+          color: 'default',
+          attachments: [],
+          reminder_at: null,
+          deleted: true,
+          purged: true,
+          updated_at: Math.max(now, target.updated_at + 1),
+          dirty: true
+        });
+      }
+      notes = notes.map((n) => purgeById.get(n.id) ?? n);
+      for (const tombstone of purgeById.values()) {
+        await persistNote(tombstone, masterKey);
+      }
+      scheduleSync(100);
+    } else {
+      const purgeIds = new Set(toPurge.map((n) => n.id));
+      notes = notes.filter((n) => !purgeIds.has(n.id));
+      for (const id of purgeIds) {
+        await removeNotePermanently(id, vaultMeta.mode !== 'none');
+      }
+    }
+
+    if (selectedNoteId && !notes.some((n) => n.id === selectedNoteId && !n.purged)) {
+      selectedNoteId = null;
+      if (!isWide) compactView = 'list';
+    }
+    showTrash = false;
   }
 
   function handleToggleTheme() {
@@ -1496,6 +1565,7 @@
             onDeleteNote={handleSoftDelete}
             onRestoreNote={handleRestoreNote}
             onPermanentDelete={handlePermanentDelete}
+            onEmptyTrash={() => void handleEmptyTrash()}
             onNewNote={handleNewNote}
           />
         </div>

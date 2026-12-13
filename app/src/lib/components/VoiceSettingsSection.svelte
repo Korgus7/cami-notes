@@ -1,8 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
+    PIPER_VOICES,
     WHISPER_LANGUAGES,
     WHISPER_MODELS,
+    type PiperVoiceId,
+    type TtsEngine,
     type VoiceSettings,
     type WhisperLanguage,
     type WhisperModelId
@@ -13,7 +16,13 @@
     type WhisperProgress
   } from '$lib/voice/whisperClient';
   import {
-    isTtsSupported,
+    checkPiperVoiceCached,
+    preloadPiperVoice,
+    subscribePiperState,
+    type PiperProgress
+  } from '$lib/voice/piperClient';
+  import {
+    isSystemTtsSupported,
     listTtsVoices,
     speakText,
     stopSpeaking,
@@ -29,11 +38,22 @@
 
   let whisperState = $state<WhisperProgress>({ phase: 'idle', model: null, progress: 0 });
   let downloadError = $state<string | null>(null);
+  let piperState = $state<PiperProgress>({
+    phase: 'idle',
+    voiceId: null,
+    progress: 0,
+    cachedVoices: {}
+  });
+  let piperError = $state<string | null>(null);
   let voices = $state<TtsVoiceOption[]>([]);
   let testingTts = $state(false);
 
   const selectedModelMeta = $derived(
     WHISPER_MODELS.find((m) => m.id === settings.model) ?? WHISPER_MODELS[1]
+  );
+
+  const selectedPiperMeta = $derived(
+    PIPER_VOICES.find((v) => v.id === settings.piperVoice) ?? PIPER_VOICES[0]
   );
 
   const isSelectedModelReady = $derived(
@@ -42,23 +62,38 @@
 
   const isDownloading = $derived(whisperState.phase === 'downloading');
 
+  const isPiperReady = $derived(
+    (piperState.phase === 'ready' && piperState.voiceId === settings.piperVoice) ||
+      Boolean(piperState.cachedVoices[settings.piperVoice])
+  );
+
+  const isPiperDownloading = $derived(piperState.phase === 'downloading');
+
   onMount(() => {
-    const unsub = subscribeWhisperState((s) => {
+    const unsubWhisper = subscribeWhisperState((s) => {
       whisperState = s;
     });
+    const unsubPiper = subscribePiperState((s) => {
+      piperState = s;
+    });
+
+    for (const pv of PIPER_VOICES) {
+      checkPiperVoiceCached(pv.id);
+    }
 
     const loadVoices = () => {
       voices = listTtsVoices();
     };
     loadVoices();
-    if (isTtsSupported()) {
+    if (isSystemTtsSupported()) {
       window.speechSynthesis.addEventListener?.('voiceschanged', loadVoices);
     }
 
     return () => {
-      unsub();
+      unsubWhisper();
+      unsubPiper();
       stopSpeaking();
-      if (isTtsSupported()) {
+      if (isSystemTtsSupported()) {
         window.speechSynthesis.removeEventListener?.('voiceschanged', loadVoices);
       }
     };
@@ -74,16 +109,36 @@
     }
   }
 
+  async function handlePreloadPiper() {
+    piperError = null;
+    try {
+      await preloadPiperVoice(settings.piperVoice);
+    } catch (err) {
+      piperError =
+        err instanceof Error ? err.message : 'Nepodarilo sa stiahnuť lokálny Piper hlas.';
+    }
+  }
+
   function handleTestTts() {
+    piperError = null;
     if (testingTts) {
       stopSpeaking();
       testingTts = false;
       return;
     }
-    speakText('Ahoj! Toto je ukážka čítania poznámky nahlas.', settings, {
+    const sample =
+      settings.piperVoice === 'en_US-amy-medium' && settings.ttsEngine === 'piper'
+        ? 'Hello! This is a preview of the local offline neural voice.'
+        : settings.piperVoice === 'cs_CZ-jirka-medium' && settings.ttsEngine === 'piper'
+          ? 'Ahoj! Toto je ukázka čtení poznámky přirozeným lokálním hlasem.'
+          : 'Ahoj! Toto je ukážka čítania poznámky prirodzeným lokálnym hlasom.';
+    speakText(sample, settings, {
       onStart: () => (testingTts = true),
       onEnd: () => (testingTts = false),
-      onError: () => (testingTts = false)
+      onError: (msg) => {
+        testingTts = false;
+        piperError = msg;
+      }
     });
   }
 </script>
@@ -97,7 +152,7 @@
       {/if}
     </div>
     <p class="card-sub">
-      Model sa stiahne raz priamo do aplikácie a potom diktovanie beží 100 % lokálne offline (zvuk nikam neodchádza, funguje aj v Tajných poznámkach).
+      Model sa stiahne raz priamo do aplikácie a potom diktovanie beží 100 % lokálne offline s automatickým prepisom pri pauze.
     </p>
 
     <label class="field">
@@ -157,14 +212,78 @@
   </div>
 
   <div class="voice-card">
-    <h3>Čítanie nahlas (Text → Reč)</h3>
+    <div class="card-title-row">
+      <h3>Čítanie nahlas (Text → Reč)</h3>
+      {#if settings.ttsEngine === 'piper' && isPiperReady}
+        <span class="ready-badge">Stiahnutý ✓</span>
+      {/if}
+    </div>
     <p class="card-sub">
-      Používa vstavaný offline hlas systému Windows / Android. Tlačidlom reproduktora v poznámke prečíta celú poznámku alebo označený text.
+      Lokálny neurónový hlas <strong>Piper</strong> sa stiahne raz a číta prirodzene 100 % offline (aj Tajné poznámky).
     </p>
 
-    {#if isTtsSupported()}
+    <label class="field">
+      <span>Režim hlasu</span>
+      <select
+        value={settings.ttsEngine}
+        disabled={isPiperDownloading}
+        onchange={(e) => {
+          stopSpeaking();
+          testingTts = false;
+          onUpdateSettings({
+            ...settings,
+            ttsEngine: e.currentTarget.value as TtsEngine
+          });
+        }}
+      >
+        <option value="piper">Lokálny neurónový hlas – Piper (odporúčaný)</option>
+        <option value="system">Systémový hlas (Windows / Android)</option>
+      </select>
+    </label>
+
+    {#if settings.ttsEngine === 'piper'}
       <label class="field">
-        <span>Hlas</span>
+        <span>Neurónový hlas</span>
+        <select
+          value={settings.piperVoice}
+          disabled={isPiperDownloading}
+          onchange={(e) => {
+            stopSpeaking();
+            testingTts = false;
+            onUpdateSettings({
+              ...settings,
+              piperVoice: e.currentTarget.value as PiperVoiceId
+            });
+          }}
+        >
+          {#each PIPER_VOICES as pv (pv.id)}
+            <option value={pv.id}>{pv.label} ({pv.sizeHint})</option>
+          {/each}
+        </select>
+        <span class="field-hint">{selectedPiperMeta.note}</span>
+      </label>
+
+      {#if isPiperDownloading}
+        <div class="dl-status">
+          <span>Sťahujem {selectedPiperMeta.label}… {piperState.progress} %</span>
+          <div class="dl-bar">
+            <div class="dl-fill" style="width: {piperState.progress}%"></div>
+          </div>
+        </div>
+      {:else}
+        <button
+          type="button"
+          class="primary-btn full"
+          onclick={() => void handlePreloadPiper()}
+        >
+          {isPiperReady
+            ? 'Hlas je stiahnutý ✓'
+            : `Stiahnuť hlas (${selectedPiperMeta.sizeHint})`}
+        </button>
+      {/if}
+    {:else if isSystemTtsSupported()}
+      <label class="field">
+        <span>Systémový hlas</span>
         <select
           value={settings.ttsVoiceUri}
           onchange={(e) =>
@@ -179,28 +298,40 @@
           {/each}
         </select>
       </label>
-
-      <label class="field">
-        <span>Rýchlosť čítania: <strong>{settings.ttsRate.toFixed(1)}×</strong></span>
-        <input
-          type="range"
-          min="0.6"
-          max="1.8"
-          step="0.1"
-          value={settings.ttsRate}
-          oninput={(e) =>
-            onUpdateSettings({
-              ...settings,
-              ttsRate: Number(e.currentTarget.value)
-            })}
-        />
-      </label>
-
-      <button type="button" class="secondary-btn full" onclick={handleTestTts}>
-        {testingTts ? 'Zastaviť ukážku' : 'Vyskúšať hlas'}
-      </button>
     {:else}
       <p class="card-sub">Systémové čítanie nahlas nie je v tomto prostredí dostupné.</p>
+    {/if}
+
+    <label class="field">
+      <span>Rýchlosť čítania: <strong>{settings.ttsRate.toFixed(1)}×</strong></span>
+      <input
+        type="range"
+        min="0.6"
+        max="1.8"
+        step="0.1"
+        value={settings.ttsRate}
+        oninput={(e) =>
+          onUpdateSettings({
+            ...settings,
+            ttsRate: Number(e.currentTarget.value)
+          })}
+      />
+    </label>
+
+    <button type="button" class="secondary-btn full" onclick={handleTestTts}>
+      {#if testingTts}
+        {piperState.phase === 'downloading'
+          ? `Sťahujem hlas… ${piperState.progress} %`
+          : piperState.phase === 'synthesizing'
+            ? 'Pripravujem reč… (Zastaviť)'
+            : 'Zastaviť ukážku'}
+      {:else}
+        Vyskúšať hlas
+      {/if}
+    </button>
+
+    {#if piperError}
+      <p class="error-msg" role="alert">{piperError}</p>
     {/if}
   </div>
 </div>

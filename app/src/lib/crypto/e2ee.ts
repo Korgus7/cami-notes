@@ -220,15 +220,16 @@ export async function encryptNote(
 ): Promise<EncryptedNoteRecord> {
   const payload: NoteCipherPayload = {
     v: 1,
-    title: note.title,
-    content: note.content,
-    tags: note.tags,
-    pinned: note.pinned,
-    secret: note.secret ? true : undefined,
-    color: note.color && note.color !== 'default' ? note.color : undefined,
+    title: note.purged ? '' : note.title,
+    content: note.purged ? '' : note.content,
+    tags: note.purged ? [] : note.tags,
+    pinned: note.purged ? false : note.pinned,
+    secret: !note.purged && note.secret ? true : undefined,
+    purged: note.purged ? true : undefined,
+    color: !note.purged && note.color && note.color !== 'default' ? note.color : undefined,
     attachments:
-      note.attachments && note.attachments.length > 0 ? note.attachments : undefined,
-    reminder_at: typeof note.reminder_at === 'number' ? note.reminder_at : null,
+      !note.purged && note.attachments && note.attachments.length > 0 ? note.attachments : undefined,
+    reminder_at: !note.purged && typeof note.reminder_at === 'number' ? note.reminder_at : null,
     created_at: note.created_at
   };
 
@@ -267,6 +268,7 @@ export async function decryptNote(
       : [],
     pinned: Boolean(parsed.pinned),
     secret: Boolean(parsed.secret),
+    purged: Boolean(parsed.purged),
     color: parsed.color ?? 'default',
     attachments: Array.isArray(parsed.attachments)
       ? parsed.attachments.filter(

@@ -94,6 +94,8 @@ export function createEmptyNote(partial: Partial<Note> = {}): Note {
     content: partial.content ?? '',
     tags: partial.tags ?? [],
     pinned: partial.pinned ?? false,
+    secret: partial.secret ?? false,
+    purged: partial.purged ?? false,
     color: partial.color ?? 'default',
     attachments: partial.attachments ?? [],
     reminder_at: partial.reminder_at ?? null,
@@ -111,6 +113,8 @@ function sanitizeNote(note: Note): Note {
     content: note.content,
     tags: Array.from(new Set(note.tags.map(normalizeTag).filter(Boolean))),
     pinned: Boolean(note.pinned),
+    secret: Boolean(note.secret),
+    purged: Boolean(note.purged),
     color: note.color ?? 'default',
     attachments: Array.isArray(note.attachments)
       ? note.attachments.map((a) => ({

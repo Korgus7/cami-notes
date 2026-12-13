@@ -32,6 +32,7 @@
     onDeleteNote: (id: string) => void;
     onRestoreNote: (id: string) => void;
     onPermanentDelete: (id: string) => void;
+    onEmptyTrash: () => void;
     onNewNote: () => void;
   }
 
@@ -58,8 +59,17 @@
     onDeleteNote,
     onRestoreNote,
     onPermanentDelete,
+    onEmptyTrash,
     onNewNote
   }: Props = $props();
+
+  let confirmEmptyTrash = $state(false);
+
+  $effect(() => {
+    if (!showTrash || notes.length === 0) {
+      confirmEmptyTrash = false;
+    }
+  });
 </script>
 
 <aside class="list-pane">
@@ -122,6 +132,42 @@
           Kôš
           <span class="tag-count">{trashCount}</span>
         </button>
+      {/if}
+    </div>
+  {/if}
+
+  {#if showTrash && notes.length > 0}
+    <div class="trash-bar">
+      {#if !confirmEmptyTrash}
+        <span class="trash-bar-info">V koši: {notes.length}</span>
+        <button
+          type="button"
+          class="trash-empty-btn"
+          onclick={() => (confirmEmptyTrash = true)}
+        >
+          Vyprázdniť kôš
+        </button>
+      {:else}
+        <span class="trash-bar-info">Natrvalo zmazať všetko?</span>
+        <div class="trash-confirm-btns">
+          <button
+            type="button"
+            class="trash-cancel-btn"
+            onclick={() => (confirmEmptyTrash = false)}
+          >
+            Zrušiť
+          </button>
+          <button
+            type="button"
+            class="trash-confirm-btn"
+            onclick={() => {
+              confirmEmptyTrash = false;
+              onEmptyTrash();
+            }}
+          >
+            Vymazať
+          </button>
+        </div>
       {/if}
     </div>
   {/if}
@@ -433,6 +479,50 @@
     background: var(--danger-soft);
     color: var(--danger);
     border-color: var(--danger);
+  }
+
+  .trash-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 12px;
+    background: var(--danger-soft);
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+
+  .trash-bar-info {
+    color: var(--danger);
+    font-weight: 600;
+  }
+
+  .trash-confirm-btns {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .trash-empty-btn,
+  .trash-cancel-btn,
+  .trash-confirm-btn {
+    padding: 4px 9px;
+    border-radius: 5px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .trash-empty-btn,
+  .trash-confirm-btn {
+    background: var(--danger);
+    color: #ffffff;
+  }
+
+  .trash-cancel-btn {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
   }
 
   .tag-count {

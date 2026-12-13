@@ -5,6 +5,99 @@ use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+#[cfg(target_os = "windows")]
+mod single_instance {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use tauri::AppHandle;
+
+    type Handle = *mut c_void;
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    const EVENT_MODIFY_STATE: u32 = 0x0002;
+    const INFINITE: u32 = 0xFFFF_FFFF;
+
+    static MUTEX_HANDLE: AtomicIsize = AtomicIsize::new(0);
+    static WAKE_EVENT_HANDLE: AtomicIsize = AtomicIsize::new(0);
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateMutexW(
+            lp_mutex_attributes: *const c_void,
+            b_initial_owner: i32,
+            lp_name: *const u16,
+        ) -> Handle;
+        fn GetLastError() -> u32;
+        fn CreateEventW(
+            lp_event_attributes: *const c_void,
+            b_manual_reset: i32,
+            b_initial_state: i32,
+            lp_name: *const u16,
+        ) -> Handle;
+        fn OpenEventW(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            lp_name: *const u16,
+        ) -> Handle;
+        fn SetEvent(h_event: Handle) -> i32;
+        fn WaitForSingleObject(h_handle: Handle, dw_milliseconds: u32) -> u32;
+        fn CloseHandle(h_object: Handle) -> i32;
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// Ensures only one CamiNotes desktop instance runs per Windows user session.
+    /// If another instance is already running, signals it to expand/focus and returns `false`.
+    pub fn acquire_or_signal_existing() -> bool {
+        let mutex_name = to_wide("Local\\sk.cami.notes.SingleInstance");
+        let wake_name = to_wide("Local\\sk.cami.notes.WakeUp");
+
+        unsafe {
+            let mutex = CreateMutexW(std::ptr::null(), 1, mutex_name.as_ptr());
+            if mutex.is_null() {
+                return true;
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                let _ = CloseHandle(mutex);
+                let ev = OpenEventW(EVENT_MODIFY_STATE, 0, wake_name.as_ptr());
+                if !ev.is_null() {
+                    let _ = SetEvent(ev);
+                    let _ = CloseHandle(ev);
+                }
+                return false;
+            }
+            MUTEX_HANDLE.store(mutex as isize, Ordering::SeqCst);
+
+            let ev = CreateEventW(std::ptr::null(), 0, 0, wake_name.as_ptr());
+            if !ev.is_null() {
+                WAKE_EVENT_HANDLE.store(ev as isize, Ordering::SeqCst);
+            }
+            true
+        }
+    }
+
+    pub fn start_wake_listener(app: AppHandle) {
+        let raw = WAKE_EVENT_HANDLE.load(Ordering::SeqCst);
+        if raw == 0 {
+            return;
+        }
+        std::thread::spawn(move || {
+            let ev = raw as Handle;
+            loop {
+                let res = unsafe { WaitForSingleObject(ev, INFINITE) };
+                if res != 0 {
+                    break;
+                }
+                let app_clone = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    super::show_and_expand_window(&app_clone);
+                });
+            }
+        });
+    }
+}
+
 #[cfg(desktop)]
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
@@ -480,11 +573,19 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
         }
     }
 
+    #[cfg(target_os = "windows")]
+    single_instance::start_wake_listener(app.handle().clone());
+
     Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "windows")]
+    if !single_instance::acquire_or_signal_existing() {
+        return;
+    }
+
     let initial_state = AppPanelState(Mutex::new(InternalPanelState {
         public: PanelState {
             edge: "right".to_string(),

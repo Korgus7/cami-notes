@@ -1,6 +1,6 @@
 {
   "name": "app",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "",
   "type": "module",
   "scripts": {
@@ -15,6 +15,7 @@
   "license": "MIT",
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
+    "@mintplex-labs/piper-tts-web": "^1.0.5",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-biometric": "^2.5.0",
     "@tauri-apps/plugin-opener": "^2",

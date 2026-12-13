@@ -8,10 +8,12 @@
   import type { VoiceSettings } from '$lib/voice/settings';
   import { startMicRecording, type MicRecordingSession } from '$lib/voice/recorder';
   import {
+    preloadWhisperModel,
     subscribeWhisperState,
     transcribeWithLocalWhisper,
     type WhisperProgress
   } from '$lib/voice/whisperClient';
+  import { subscribePiperState, type PiperProgress } from '$lib/voice/piperClient';
   import {
     isTtsSupported,
     markdownToSpeechText,
@@ -114,20 +116,34 @@
 
   // Voice dictation (local Whisper) & read-aloud (TTS) state
   let micSession: MicRecordingSession | null = null;
+  let dictationSessionId = 0;
+  let transcriptionQueue: Promise<void> = Promise.resolve();
   let isRecording = $state(false);
   let recSeconds = $state(0);
   let recLevel = $state(0);
-  let isTranscribing = $state(false);
+  let pendingChunks = $state(0);
+  const isTranscribing = $derived(pendingChunks > 0);
   let whisperProgress = $state<WhisperProgress>({ phase: 'idle', model: null, progress: 0 });
+  let piperProgress = $state<PiperProgress>({
+    phase: 'idle',
+    voiceId: null,
+    progress: 0,
+    cachedVoices: {}
+  });
   let voiceError = $state<string | null>(null);
   let isSpeaking = $state(false);
 
   onMount(() => {
-    const unsub = subscribeWhisperState((s) => {
+    const unsubWhisper = subscribeWhisperState((s) => {
       whisperProgress = s;
     });
+    const unsubPiper = subscribePiperState((s) => {
+      piperProgress = s;
+    });
     return () => {
-      unsub();
+      unsubWhisper();
+      unsubPiper();
+      dictationSessionId += 1;
       if (micSession) {
         micSession.cancel();
         micSession = null;
@@ -142,42 +158,69 @@
     return `${m}:${s < 10 ? '0' : ''}${s}`;
   }
 
+  function cleanWhisperText(raw: string): string {
+    return raw
+      .replace(/\[(?:BLANK_AUDIO|MUSIC|SILENCE|NOISE|APPLAUSE|LAUGHTER|INAUDIBLE)\]/gi, ' ')
+      .replace(/\((?:ticho|hudba|šum|potlesk|smiech|music|silence|applause|blank audio)\)/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function insertTranscribedText(text: string) {
+    if (!text || note.deleted) return;
+    if (ensureEditorFocused()) {
+      const existing = (editorEl?.textContent ?? '').trim();
+      const prefix = existing && !existing.endsWith(' ') && !existing.endsWith('\n') ? ' ' : '';
+      document.execCommand('insertText', false, prefix + text);
+      syncFromEditor();
+    }
+  }
+
+  function enqueueAudioChunk(audio16k: Float32Array, sessionId: number) {
+    if (audio16k.length < 3200 || sessionId !== dictationSessionId) return;
+    pendingChunks += 1;
+    const model = voiceSettings.model;
+    const language = voiceSettings.language;
+
+    transcriptionQueue = transcriptionQueue.then(async () => {
+      try {
+        if (sessionId !== dictationSessionId) return;
+        const raw = await transcribeWithLocalWhisper(audio16k, model, language);
+        if (sessionId !== dictationSessionId) return;
+        const text = cleanWhisperText(raw);
+        if (text) {
+          insertTranscribedText(text);
+        }
+      } catch (err) {
+        if (sessionId === dictationSessionId) {
+          voiceError =
+            err instanceof Error ? err.message : 'Prepis hlasu lokálnym Whisperom zlyhal.';
+        }
+      } finally {
+        pendingChunks = Math.max(0, pendingChunks - 1);
+      }
+    });
+  }
+
   async function handleToggleDictation() {
-    if (note.deleted || isTranscribing) return;
+    if (note.deleted) return;
+    if (!isRecording && isTranscribing) return;
     voiceError = null;
 
     if (isRecording && micSession) {
       const session = micSession;
+      const activeSessionId = dictationSessionId;
       micSession = null;
       isRecording = false;
       recLevel = 0;
-      isTranscribing = true;
       try {
         const audio = await session.stop();
-        if (audio.length < 3200) {
-          voiceError = 'Nahrávka bola príliš krátka — skús hovoriť dlhšie.';
-          return;
-        }
-        const text = await transcribeWithLocalWhisper(
-          audio,
-          voiceSettings.model,
-          voiceSettings.language
-        );
-        if (!text) {
-          voiceError = 'Nepodarilo sa rozpoznať žiadnu reč.';
-          return;
-        }
-        if (ensureEditorFocused()) {
-          const existing = (editorEl?.textContent ?? '').trim();
-          const prefix = existing && !existing.endsWith(' ') && !existing.endsWith('\n') ? ' ' : '';
-          document.execCommand('insertText', false, prefix + text);
-          syncFromEditor();
+        if (audio.length >= 3200) {
+          enqueueAudioChunk(audio, activeSessionId);
         }
       } catch (err) {
         voiceError =
           err instanceof Error ? err.message : 'Prepis hlasu lokálnym Whisperom zlyhal.';
-      } finally {
-        isTranscribing = false;
       }
       return;
     }
@@ -186,10 +229,30 @@
     isSpeaking = false;
     recSeconds = 0;
     recLevel = 0;
+    const sessionId = ++dictationSessionId;
+    ensureEditorFocused();
+
+    // Start loading/downloading the local Whisper model immediately while the user speaks
+    void preloadWhisperModel(voiceSettings.model).catch(() => {});
+
     try {
       micSession = await startMicRecording({
-        onLevel: (lvl) => (recLevel = lvl),
-        onSeconds: (sec) => (recSeconds = sec)
+        onLevel: (lvl) => {
+          if (sessionId === dictationSessionId) recLevel = lvl;
+        },
+        onSeconds: (sec) => {
+          if (sessionId === dictationSessionId) recSeconds = sec;
+        },
+        onSegment: (audio16k) => {
+          enqueueAudioChunk(audio16k, sessionId);
+        },
+        onAutoStop: () => {
+          if (sessionId === dictationSessionId) {
+            micSession = null;
+            isRecording = false;
+            recLevel = 0;
+          }
+        }
       });
       isRecording = true;
     } catch (err) {
@@ -198,6 +261,7 @@
   }
 
   function handleCancelDictation() {
+    dictationSessionId += 1;
     if (micSession) {
       micSession.cancel();
       micSession = null;
@@ -205,6 +269,7 @@
     isRecording = false;
     recSeconds = 0;
     recLevel = 0;
+    pendingChunks = 0;
   }
 
   function handleToggleSpeak() {
@@ -867,13 +932,13 @@
             type="button"
             class="head-btn mic-btn"
             class:recording={isRecording}
-            class:transcribing={isTranscribing}
-            disabled={isTranscribing}
+            class:transcribing={!isRecording && isTranscribing}
+            disabled={!isRecording && isTranscribing}
             onmousedown={(e) => e.preventDefault()}
             onclick={() => void handleToggleDictation()}
             title={isRecording
-              ? 'Zastaviť nahrávanie a prepísať lokálnym Whisperom'
-              : 'Diktovať hlasom (lokálny offline Whisper)'}
+              ? 'Zastaviť diktovanie (prepis prebieha automaticky pri pauze)'
+              : 'Diktovať hlasom s automatickým prepisom (lokálny Whisper)'}
             aria-label={isRecording ? 'Zastaviť diktovanie' : 'Diktovať hlasom'}
           >
             {#if isRecording}
@@ -1304,11 +1369,19 @@
     </div>
   {/if}
 
-  {#if isRecording || isTranscribing || voiceError}
+  {#if isRecording || isTranscribing || (isSpeaking && (piperProgress.phase === 'downloading' || piperProgress.phase === 'synthesizing')) || voiceError}
     <div class="voice-bar" class:error={Boolean(voiceError)}>
       {#if isRecording}
         <span class="rec-dot"></span>
-        <span class="voice-text">Nahrávam… <strong>{formatRecTime(recSeconds)}</strong></span>
+        <span class="voice-text">
+          {#if whisperProgress.phase === 'downloading'}
+            Počúvam · sťahujem model <strong>{whisperProgress.progress} %</strong>
+          {:else if isTranscribing}
+            Počúvam · prepisujem… <strong>{formatRecTime(recSeconds)}</strong>
+          {:else}
+            Počúvam (auto-prepis)… <strong>{formatRecTime(recSeconds)}</strong>
+          {/if}
+        </span>
         <div class="level-track" aria-hidden="true">
           <div class="level-fill" style="width: {Math.max(8, Math.round(recLevel * 100))}%"></div>
         </div>
@@ -1317,7 +1390,7 @@
           class="voice-btn primary"
           onclick={() => void handleToggleDictation()}
         >
-          Prepísať
+          Stop
         </button>
         <button type="button" class="voice-btn" onclick={handleCancelDictation}>
           Zrušiť
@@ -1327,7 +1400,7 @@
           {#if whisperProgress.phase === 'downloading'}
             Sťahujem lokálny Whisper model… <strong>{whisperProgress.progress} %</strong>
           {:else}
-            Prepisujem reč lokálne (Whisper)…
+            Dokončujem prepis (Whisper)…
           {/if}
         </span>
         {#if whisperProgress.phase === 'downloading'}
@@ -1335,6 +1408,22 @@
             <div class="level-fill accent" style="width: {whisperProgress.progress}%"></div>
           </div>
         {/if}
+      {:else if isSpeaking && (piperProgress.phase === 'downloading' || piperProgress.phase === 'synthesizing')}
+        <span class="voice-text">
+          {#if piperProgress.phase === 'downloading'}
+            Sťahujem lokálny hlas (Piper)… <strong>{piperProgress.progress} %</strong>
+          {:else}
+            Pripravujem prirodzený hlas (Piper)…
+          {/if}
+        </span>
+        {#if piperProgress.phase === 'downloading'}
+          <div class="level-track">
+            <div class="level-fill accent" style="width: {piperProgress.progress}%"></div>
+          </div>
+        {/if}
+        <button type="button" class="voice-btn" onclick={handleToggleSpeak}>
+          Stop
+        </button>
       {:else if voiceError}
         <span class="voice-text">{voiceError}</span>
         <button type="button" class="ai-dismiss" onclick={() => (voiceError = null)}>×</button>
