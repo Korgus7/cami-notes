@@ -23,6 +23,7 @@ export interface Note {
   content: string;
   tags: string[];
   pinned: boolean;
+  sortOrder?: number;
   secret?: boolean;
   purged?: boolean;
   color?: NoteColor;
@@ -55,6 +56,7 @@ export interface NoteCipherPayload {
   content: string;
   tags: string[];
   pinned: boolean;
+  sortOrder?: number;
   secret?: boolean;
   purged?: boolean;
   color?: NoteColor;

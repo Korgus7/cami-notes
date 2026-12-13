@@ -33,6 +33,7 @@
     onRestoreNote: (id: string) => void;
     onPermanentDelete: (id: string) => void;
     onEmptyTrash: () => void;
+    onReorderNote: (draggedId: string, targetId: string, position: 'before' | 'after') => void;
     onNewNote: () => void;
   }
 
@@ -60,16 +61,118 @@
     onRestoreNote,
     onPermanentDelete,
     onEmptyTrash,
+    onReorderNote,
     onNewNote
   }: Props = $props();
 
   let confirmEmptyTrash = $state(false);
+  let scrollEl = $state<HTMLDivElement | null>(null);
+  let draggingId = $state<string | null>(null);
+  let dropTargetId = $state<string | null>(null);
+  let dropPosition = $state<'before' | 'after'>('before');
+  let activePointerId: number | null = null;
+
+  const canReorder = $derived(!showTrash && !searchQuery.trim() && notes.length > 1);
 
   $effect(() => {
     if (!showTrash || notes.length === 0) {
       confirmEmptyTrash = false;
     }
   });
+
+  function updateDropTargetFromY(clientY: number) {
+    if (!scrollEl || !draggingId) return;
+    const items = scrollEl.querySelectorAll<HTMLLIElement>('li.note-item[data-note-id]');
+    if (items.length === 0) return;
+
+    let bestId: string | null = null;
+    let bestPos: 'before' | 'after' = 'before';
+
+    for (let i = 0; i < items.length; i++) {
+      const el = items[i];
+      const rect = el.getBoundingClientRect();
+      const id = el.dataset.noteId ?? null;
+      if (!id) continue;
+
+      if (i === 0 && clientY < rect.top) {
+        bestId = id;
+        bestPos = 'before';
+        break;
+      }
+      if (clientY >= rect.top && clientY <= rect.bottom) {
+        bestId = id;
+        bestPos = clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+        break;
+      }
+      if (i === items.length - 1 && clientY > rect.bottom) {
+        bestId = id;
+        bestPos = 'after';
+      }
+    }
+
+    if (bestId) {
+      dropTargetId = bestId;
+      dropPosition = bestPos;
+    }
+
+    // Gentle auto-scroll near top/bottom edge while dragging
+    const scRect = scrollEl.getBoundingClientRect();
+    if (clientY < scRect.top + 44) {
+      scrollEl.scrollTop -= 10;
+    } else if (clientY > scRect.bottom - 44) {
+      scrollEl.scrollTop += 10;
+    }
+  }
+
+  function handleGripPointerDown(e: PointerEvent, noteId: string) {
+    if (!canReorder) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    activePointerId = e.pointerId;
+    draggingId = noteId;
+    dropTargetId = noteId;
+    dropPosition = 'before';
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if pointer capture is unavailable
+    }
+  }
+
+  function handleGripPointerMove(e: PointerEvent) {
+    if (!draggingId || e.pointerId !== activePointerId) return;
+    e.preventDefault();
+    updateDropTargetFromY(e.clientY);
+  }
+
+  function finishDrag(e: PointerEvent, commit: boolean) {
+    if (!draggingId || e.pointerId !== activePointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const fromId = draggingId;
+    const toId = dropTargetId;
+    const pos = dropPosition;
+
+    draggingId = null;
+    dropTargetId = null;
+    activePointerId = null;
+
+    try {
+      const target = e.currentTarget as HTMLElement;
+      if (target.hasPointerCapture(e.pointerId)) {
+        target.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+
+    if (commit && toId && fromId !== toId) {
+      onReorderNote(fromId, toId, pos);
+    }
+  }
 </script>
 
 <aside class="list-pane">
@@ -172,7 +275,7 @@
     </div>
   {/if}
 
-  <div class="notes-scroll">
+  <div class="notes-scroll" bind:this={scrollEl}>
     {#if notes.length === 0}
       <div class="empty-state">
         {#if showTrash}
@@ -204,16 +307,23 @@
           {@const isRinging = ringingIds.includes(note.id)}
           <li
             class="note-item"
+            data-note-id={note.id}
             class:has-tint={Boolean(customStyle)}
             class:ringing={isRinging}
             class:selected={selectedId === note.id}
+            class:dragging={draggingId === note.id}
+            class:drop-before={draggingId !== null && draggingId !== note.id && dropTargetId === note.id && dropPosition === 'before'}
+            class:drop-after={draggingId !== null && draggingId !== note.id && dropTargetId === note.id && dropPosition === 'after'}
             style={customStyle}
           >
             <div
               class="note-card"
+              class:with-grip={canReorder}
               role="button"
               tabindex="0"
-              onclick={() => onSelectNote(note.id)}
+              onclick={() => {
+                if (!draggingId) onSelectNote(note.id);
+              }}
               onkeydown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
@@ -221,6 +331,29 @@
                 }
               }}
             >
+              {#if canReorder}
+                <button
+                  type="button"
+                  class="drag-handle"
+                  title="Potiahni pre zmenu poradia"
+                  aria-label="Zmeniť poradie poznámky"
+                  onclick={(e) => e.stopPropagation()}
+                  onpointerdown={(e) => handleGripPointerDown(e, note.id)}
+                  onpointermove={handleGripPointerMove}
+                  onpointerup={(e) => finishDrag(e, true)}
+                  onpointercancel={(e) => finishDrag(e, false)}
+                >
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+                    <circle cx="5.5" cy="3.5" r="1.25" />
+                    <circle cx="10.5" cy="3.5" r="1.25" />
+                    <circle cx="5.5" cy="8" r="1.25" />
+                    <circle cx="10.5" cy="8" r="1.25" />
+                    <circle cx="5.5" cy="12.5" r="1.25" />
+                    <circle cx="10.5" cy="12.5" r="1.25" />
+                  </svg>
+                </button>
+              {/if}
+              <div class="note-card-main">
               <div class="note-header">
                 <span class="note-title">
                   {#if note.pinned && !note.deleted}
@@ -334,6 +467,7 @@
                   {/each}
                 </div>
               {/if}
+              </div>
             </div>
           </li>
         {/each}
@@ -621,10 +755,69 @@
     }
   }
 
+  .note-item.dragging {
+    opacity: 0.42;
+  }
+
+  .note-item.drop-before::before,
+  .note-item.drop-after::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 3px;
+    background: var(--accent);
+    z-index: 3;
+    pointer-events: none;
+  }
+
+  .note-item.drop-before::before {
+    top: -1px;
+  }
+
+  .note-item.drop-after::after {
+    bottom: -1px;
+  }
+
   .note-card {
     padding: 11px 12px;
     cursor: pointer;
     border-radius: 0;
+  }
+
+  .note-card.with-grip {
+    display: flex;
+    align-items: stretch;
+    gap: 6px;
+    padding-left: 4px;
+  }
+
+  .note-card-main {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .drag-handle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    flex-shrink: 0;
+    color: inherit;
+    opacity: 0.4;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    transition: opacity 0.14s ease;
+  }
+
+  .drag-handle:hover,
+  .note-item.dragging .drag-handle {
+    opacity: 0.92;
+  }
+
+  .drag-handle:active {
+    cursor: grabbing;
   }
 
   .note-header {

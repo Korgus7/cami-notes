@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
+    ELEVENLABS_MODELS,
     PIPER_VOICES,
     WHISPER_LANGUAGES,
     WHISPER_MODELS,
+    type ElevenLabsModelId,
     type PiperVoiceId,
     type TtsEngine,
     type VoiceSettings,
@@ -21,6 +23,15 @@
     subscribePiperState,
     type PiperProgress
   } from '$lib/voice/piperClient';
+  import {
+    DEFAULT_ELEVENLABS_VOICES,
+    deleteElevenLabsApiKey,
+    getElevenLabsKeyStatus,
+    listElevenLabsVoices,
+    saveElevenLabsApiKey,
+    type ElevenLabsKeyStatus,
+    type ElevenLabsVoice
+  } from '$lib/voice/elevenlabsClient';
   import {
     isSystemTtsSupported,
     listTtsVoices,
@@ -45,8 +56,17 @@
     cachedVoices: {}
   });
   let piperError = $state<string | null>(null);
+  let elStatus = $state<ElevenLabsKeyStatus>({
+    configured: false,
+    keystore: 'Windows Credential Manager'
+  });
+  let elKeyDraft = $state('');
+  let elKeyBusy = $state(false);
+  let elVoices = $state<ElevenLabsVoice[]>([...DEFAULT_ELEVENLABS_VOICES]);
+  let elVoicesLoading = $state(false);
   let voices = $state<TtsVoiceOption[]>([]);
   let testingTts = $state(false);
+  let ttsLoading = $state(false);
 
   const selectedModelMeta = $derived(
     WHISPER_MODELS.find((m) => m.id === settings.model) ?? WHISPER_MODELS[1]
@@ -54,6 +74,10 @@
 
   const selectedPiperMeta = $derived(
     PIPER_VOICES.find((v) => v.id === settings.piperVoice) ?? PIPER_VOICES[0]
+  );
+
+  const selectedElModelMeta = $derived(
+    ELEVENLABS_MODELS.find((m) => m.id === settings.elevenLabsModel) ?? ELEVENLABS_MODELS[0]
   );
 
   const isSelectedModelReady = $derived(
@@ -80,6 +104,15 @@
     for (const pv of PIPER_VOICES) {
       checkPiperVoiceCached(pv.id);
     }
+
+    void getElevenLabsKeyStatus()
+      .then((st) => {
+        elStatus = st;
+        if (st.configured) {
+          void handleRefreshElVoices(true);
+        }
+      })
+      .catch(() => {});
 
     const loadVoices = () => {
       voices = listTtsVoices();
@@ -119,11 +152,68 @@
     }
   }
 
+  async function handleSaveElKey() {
+    if (!elKeyDraft.trim() || elKeyBusy) return;
+    elKeyBusy = true;
+    piperError = null;
+    try {
+      elStatus = await saveElevenLabsApiKey(elKeyDraft.trim());
+      elKeyDraft = '';
+      await handleRefreshElVoices(true);
+    } catch (err) {
+      piperError =
+        err instanceof Error ? err.message : 'Nepodarilo sa uložiť ElevenLabs API kľúč.';
+    } finally {
+      elKeyBusy = false;
+    }
+  }
+
+  async function handleDeleteElKey() {
+    if (elKeyBusy) return;
+    elKeyBusy = true;
+    piperError = null;
+    try {
+      elStatus = await deleteElevenLabsApiKey();
+      elVoices = [...DEFAULT_ELEVENLABS_VOICES];
+    } catch (err) {
+      piperError =
+        err instanceof Error ? err.message : 'Nepodarilo sa zmazať ElevenLabs API kľúč.';
+    } finally {
+      elKeyBusy = false;
+    }
+  }
+
+  async function handleRefreshElVoices(silent = false) {
+    if (elVoicesLoading) return;
+    elVoicesLoading = true;
+    if (!silent) piperError = null;
+    try {
+      const remote = await listElevenLabsVoices();
+      if (remote.length > 0) {
+        elVoices = remote;
+        if (!remote.some((v) => v.voiceId === settings.elevenLabsVoiceId)) {
+          onUpdateSettings({
+            ...settings,
+            elevenLabsVoiceId: remote[0].voiceId
+          });
+        }
+      }
+    } catch (err) {
+      if (!silent) {
+        piperError =
+          err instanceof Error ? err.message : 'Nepodarilo sa načítať hlasy z ElevenLabs.';
+      }
+    } finally {
+      elVoicesLoading = false;
+    }
+  }
+
   function handleTestTts() {
     piperError = null;
     if (testingTts) {
       stopSpeaking();
       testingTts = false;
+      ttsLoading = false;
       return;
     }
     const sample =
@@ -131,12 +221,17 @@
         ? 'Hello! This is a preview of the local offline neural voice.'
         : settings.piperVoice === 'cs_CZ-jirka-medium' && settings.ttsEngine === 'piper'
           ? 'Ahoj! Toto je ukázka čtení poznámky přirozeným lokálním hlasem.'
-          : 'Ahoj! Toto je ukážka čítania poznámky prirodzeným lokálnym hlasom.';
+          : 'Ahoj! Toto je ukážka čítania poznámky prirodzeným slovenským hlasom.';
     speakText(sample, settings, {
       onStart: () => (testingTts = true),
-      onEnd: () => (testingTts = false),
+      onLoadingChange: (loading) => (ttsLoading = loading),
+      onEnd: () => {
+        testingTts = false;
+        ttsLoading = false;
+      },
       onError: (msg) => {
         testingTts = false;
+        ttsLoading = false;
         piperError = msg;
       }
     });
@@ -216,10 +311,18 @@
       <h3>Čítanie nahlas (Text → Reč)</h3>
       {#if settings.ttsEngine === 'piper' && isPiperReady}
         <span class="ready-badge">Stiahnutý ✓</span>
+      {:else if settings.ttsEngine === 'elevenlabs' && elStatus.configured}
+        <span class="ready-badge">API kľúč uložený ✓</span>
       {/if}
     </div>
     <p class="card-sub">
-      Lokálny neurónový hlas <strong>Piper</strong> sa stiahne raz a číta prirodzene 100 % offline (aj Tajné poznámky).
+      {#if settings.ttsEngine === 'elevenlabs'}
+        <strong>ElevenLabs</strong> prináša najprirodzenejší ľudský hlas v slovenčine. Kľúč sa ukladá bezpečne do <em>{elStatus.keystore}</em>. Tajné poznámky sa vždy čítajú iba lokálne.
+      {:else if settings.ttsEngine === 'piper'}
+        Lokálny neurónový hlas <strong>Piper</strong> sa stiahne raz a číta 100 % offline (aj Tajné poznámky).
+      {:else}
+        Používa vstavaný offline hlas systému Windows / Android.
+      {/if}
     </p>
 
     <label class="field">
@@ -230,18 +333,110 @@
         onchange={(e) => {
           stopSpeaking();
           testingTts = false;
+          ttsLoading = false;
+          piperError = null;
           onUpdateSettings({
             ...settings,
             ttsEngine: e.currentTarget.value as TtsEngine
           });
         }}
       >
-        <option value="piper">Lokálny neurónový hlas – Piper (odporúčaný)</option>
+        <option value="elevenlabs">ElevenLabs (najvyššia kvalita, online)</option>
+        <option value="piper">Lokálny neurónový hlas – Piper (100 % offline)</option>
         <option value="system">Systémový hlas (Windows / Android)</option>
       </select>
     </label>
 
-    {#if settings.ttsEngine === 'piper'}
+    {#if settings.ttsEngine === 'elevenlabs'}
+      <div class="field">
+        <span>ElevenLabs API kľúč</span>
+        {#if elStatus.configured}
+          <div class="key-saved-row">
+            <span class="key-saved-text">Uložený bezpečne ({elStatus.keystore})</span>
+            <button
+              type="button"
+              class="danger-mini-btn"
+              disabled={elKeyBusy}
+              onclick={() => void handleDeleteElKey()}
+            >
+              Odstrániť
+            </button>
+          </div>
+        {:else}
+          <div class="key-input-row">
+            <input
+              type="password"
+              class="key-input"
+              placeholder="sk_..."
+              bind:value={elKeyDraft}
+              onkeydown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSaveElKey();
+                }
+              }}
+            />
+            <button
+              type="button"
+              class="primary-btn"
+              disabled={elKeyBusy || !elKeyDraft.trim()}
+              onclick={() => void handleSaveElKey()}
+            >
+              {elKeyBusy ? 'Ukladám…' : 'Uložiť'}
+            </button>
+          </div>
+          <span class="field-hint">Získaš zadarmo na elevenlabs.io → Developers → API Keys (10 000 znakov / mesiac).</span>
+        {/if}
+      </div>
+
+      <label class="field">
+        <span>Model ElevenLabs</span>
+        <select
+          value={settings.elevenLabsModel}
+          onchange={(e) =>
+            onUpdateSettings({
+              ...settings,
+              elevenLabsModel: e.currentTarget.value as ElevenLabsModelId
+            })}
+        >
+          {#each ELEVENLABS_MODELS as m (m.id)}
+            <option value={m.id}>{m.label}</option>
+          {/each}
+        </select>
+        <span class="field-hint">{selectedElModelMeta.note}</span>
+      </label>
+
+      <div class="field">
+        <div class="label-inline">
+          <span>Hlas</span>
+          {#if elStatus.configured}
+            <button
+              type="button"
+              class="link-btn"
+              disabled={elVoicesLoading}
+              onclick={() => void handleRefreshElVoices(false)}
+            >
+              {elVoicesLoading ? 'Načítavam…' : 'Obnoviť moje hlasy'}
+            </button>
+          {/if}
+        </div>
+        <select
+          value={settings.elevenLabsVoiceId}
+          onchange={(e) =>
+            onUpdateSettings({
+              ...settings,
+              elevenLabsVoiceId: e.currentTarget.value
+            })}
+        >
+          {#each elVoices as ev (ev.voiceId)}
+            <option value={ev.voiceId}>
+              {ev.name}{ev.accent && !ev.name.includes('(') ? ` (${ev.accent})` : ''}
+            </option>
+          {/each}
+        </select>
+        <span class="field-hint">Ak si na elevenlabs.io pridáš vlastný slovenský hlas do knižnice, klikni „Obnoviť moje hlasy“.</span>
+      </div>
+    {:else if settings.ttsEngine === 'piper'}
       <label class="field">
         <span>Neurónový hlas</span>
         <select
@@ -322,8 +517,8 @@
       {#if testingTts}
         {piperState.phase === 'downloading'
           ? `Sťahujem hlas… ${piperState.progress} %`
-          : piperState.phase === 'synthesizing'
-            ? 'Pripravujem reč… (Zastaviť)'
+          : piperState.phase === 'synthesizing' || ttsLoading
+            ? 'Generujem hlas… (Zastaviť)'
             : 'Zastaviť ukážku'}
       {:else}
         Vyskúšať hlas
@@ -392,7 +587,8 @@
     color: var(--text-secondary);
   }
 
-  .field select {
+  .field select,
+  .key-input {
     height: 36px;
     padding: 0 9px;
     border-radius: var(--radius-sm);
@@ -400,6 +596,58 @@
     background: var(--bg-surface);
     color: var(--text-primary);
     font-size: 13px;
+  }
+
+  .key-input-row {
+    display: flex;
+    gap: 6px;
+  }
+
+  .key-input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .key-saved-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 9px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+  }
+
+  .key-saved-text {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .danger-mini-btn {
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--danger);
+    background: var(--danger-soft);
+  }
+
+  .label-inline {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .link-btn {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--accent-text);
+  }
+
+  .link-btn:hover {
+    text-decoration: underline;
   }
 
   .field input[type='range'] {

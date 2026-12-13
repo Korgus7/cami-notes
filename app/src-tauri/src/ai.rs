@@ -480,3 +480,234 @@ pub async fn ai_complete(
         _ => unreachable!(),
     }
 }
+
+// ============================================================
+// ElevenLabs TTS (reuses the same OS secure keystore)
+// ============================================================
+
+const ELEVENLABS_KEY_ID: &str = "elevenlabs";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ElevenLabsKeyStatus {
+    pub configured: bool,
+    pub keystore: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElevenLabsVoice {
+    pub voice_id: String,
+    pub name: String,
+    pub category: String,
+    pub accent: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElevenLabsTtsRequest {
+    pub text: String,
+    pub voice_id: String,
+    pub model_id: String,
+    pub speed: Option<f32>,
+}
+
+fn build_elevenlabs_status(app: &AppHandle) -> ElevenLabsKeyStatus {
+    ElevenLabsKeyStatus {
+        configured: keystore::read_key(app, ELEVENLABS_KEY_ID)
+            .ok()
+            .flatten()
+            .is_some(),
+        keystore: keystore::LABEL.to_string(),
+    }
+}
+
+fn format_elevenlabs_error(status: u16, body: &str) -> String {
+    if let Ok(val) = serde_json::from_str::<Value>(body) {
+        if let Some(msg) = val
+            .pointer("/detail/message")
+            .and_then(|m| m.as_str())
+            .or_else(|| val.get("detail").and_then(|m| m.as_str()))
+        {
+            return match status {
+                401 | 403 => format!("Neplatný ElevenLabs API kľúč: {msg}"),
+                429 => format!("ElevenLabs limit / kvóta vyčerpaná: {msg}"),
+                _ => format!("ElevenLabs chyba (HTTP {status}): {msg}"),
+            };
+        }
+    }
+    match status {
+        401 | 403 => "Neplatný ElevenLabs API kľúč (HTTP 401/403).".to_string(),
+        429 => "ElevenLabs limit alebo mesačná kvóta bola vyčerpaná (HTTP 429).".to_string(),
+        _ => format!("ElevenLabs server vrátil chybu HTTP {status}."),
+    }
+}
+
+#[tauri::command]
+pub fn elevenlabs_get_key_status(app: AppHandle) -> ElevenLabsKeyStatus {
+    build_elevenlabs_status(&app)
+}
+
+#[tauri::command]
+pub fn elevenlabs_save_api_key(
+    app: AppHandle,
+    api_key: String,
+) -> Result<ElevenLabsKeyStatus, String> {
+    let trimmed = api_key.trim();
+    if trimmed.len() < 10 {
+        return Err("ElevenLabs API kľúč je príliš krátky.".to_string());
+    }
+    keystore::save_key(&app, ELEVENLABS_KEY_ID, trimmed)?;
+    Ok(build_elevenlabs_status(&app))
+}
+
+#[tauri::command]
+pub fn elevenlabs_delete_api_key(app: AppHandle) -> Result<ElevenLabsKeyStatus, String> {
+    keystore::delete_key(&app, ELEVENLABS_KEY_ID)?;
+    Ok(build_elevenlabs_status(&app))
+}
+
+#[tauri::command]
+pub async fn elevenlabs_list_voices(app: AppHandle) -> Result<Vec<ElevenLabsVoice>, String> {
+    let api_key = keystore::read_key(&app, ELEVENLABS_KEY_ID)?
+        .ok_or_else(|| "Najprv ulož svoj ElevenLabs API kľúč.".to_string())?;
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("Chyba HTTP klienta: {e}"))?;
+
+    let response = client
+        .get("https://api.elevenlabs.io/v1/voices")
+        .header("xi-api-key", &api_key)
+        .header("accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| format!("Nepodarilo sa spojiť s ElevenLabs (si offline?): {e}"))?;
+
+    let status = response.status().as_u16();
+    let body = response
+        .text()
+        .await
+        .map_err(|e| format!("Chyba pri čítaní zoznamu hlasov: {e}"))?;
+
+    if !(200..300).contains(&status) {
+        return Err(format_elevenlabs_error(status, &body));
+    }
+
+    let parsed: Value = serde_json::from_str(&body)
+        .map_err(|_| "ElevenLabs vrátil neplatný JSON zoznam hlasov.".to_string())?;
+
+    let voices = parsed
+        .get("voices")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    let voice_id = v.get("voice_id")?.as_str()?.trim().to_string();
+                    let name = v.get("name")?.as_str()?.trim().to_string();
+                    if voice_id.is_empty() || name.is_empty() {
+                        return None;
+                    }
+                    let category = v
+                        .get("category")
+                        .and_then(|c| c.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let accent = v
+                        .pointer("/labels/accent")
+                        .and_then(|a| a.as_str())
+                        .or_else(|| v.pointer("/labels/language").and_then(|a| a.as_str()))
+                        .unwrap_or("")
+                        .to_string();
+                    Some(ElevenLabsVoice {
+                        voice_id,
+                        name,
+                        category,
+                        accent,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    Ok(voices)
+}
+
+#[tauri::command]
+pub async fn elevenlabs_synthesize(
+    app: AppHandle,
+    request: ElevenLabsTtsRequest,
+) -> Result<tauri::ipc::Response, String> {
+    let text = request.text.trim();
+    if text.is_empty() {
+        return Err("Text na prečítanie je prázdny.".to_string());
+    }
+
+    let voice_id = request.voice_id.trim();
+    if voice_id.is_empty()
+        || !voice_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err("Neplatné ID hlasu ElevenLabs.".to_string());
+    }
+
+    let model_id = if request.model_id.trim().is_empty() {
+        "eleven_multilingual_v2"
+    } else {
+        request.model_id.trim()
+    };
+
+    let speed = request.speed.unwrap_or(1.0).clamp(0.7, 1.2);
+
+    let api_key = keystore::read_key(&app, ELEVENLABS_KEY_ID)?
+        .ok_or_else(|| "Najprv ulož svoj ElevenLabs API kľúč v Nastaveniach → Hlas.".to_string())?;
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(45))
+        .build()
+        .map_err(|e| format!("Chyba HTTP klienta: {e}"))?;
+
+    let url = format!(
+        "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}?output_format=mp3_44100_128"
+    );
+
+    let payload = json!({
+        "text": text,
+        "model_id": model_id,
+        "voice_settings": {
+            "stability": 0.5,
+            "similarity_boost": 0.75,
+            "style": 0.0,
+            "use_speaker_boost": true,
+            "speed": speed
+        }
+    });
+
+    let response = client
+        .post(&url)
+        .header("xi-api-key", &api_key)
+        .header("accept", "audio/mpeg")
+        .header("content-type", "application/json")
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("Nepodarilo sa spojiť s ElevenLabs (si offline?): {e}"))?;
+
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        let body = response.text().await.unwrap_or_default();
+        return Err(format_elevenlabs_error(status, &body));
+    }
+
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| format!("Chyba pri sťahovaní zvuku z ElevenLabs: {e}"))?;
+
+    if bytes.is_empty() {
+        return Err("ElevenLabs vrátil prázdny zvuk.".to_string());
+    }
+
+    Ok(tauri::ipc::Response::new(bytes.to_vec()))
+}

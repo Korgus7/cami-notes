@@ -345,7 +345,9 @@ self.addEventListener('message', (event: MessageEvent<WorkerInbound>) => {
         }
 
         const safeRate = Math.min(1.8, Math.max(0.6, msg.rate || 1.0));
-        const lengthScale = (config.inference.length_scale ?? 1.0) / safeRate;
+        // Slovak Lili has a brisk native cadence; gently relax default speed so 1.0x sounds natural
+        const voiceCadence = msg.voiceId === 'sk_SK-lili-medium' ? 1.15 : 1.0;
+        const lengthScale = ((config.inference.length_scale ?? 1.0) * voiceCadence) / safeRate;
         const noiseScale = config.inference.noise_scale ?? 0.667;
         const noiseW = config.inference.noise_w ?? 0.8;
 

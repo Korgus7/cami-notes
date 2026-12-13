@@ -155,12 +155,21 @@
       : prefs.theme
   );
 
+  function compareActiveNotes(a: Note, b: Note): number {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    const aHas = typeof a.sortOrder === 'number';
+    const bHas = typeof b.sortOrder === 'number';
+    if (aHas && bHas && a.sortOrder !== b.sortOrder) {
+      return (a.sortOrder as number) - (b.sortOrder as number);
+    }
+    if (aHas !== bHas) {
+      return aHas ? 1 : -1;
+    }
+    return b.updated_at - a.updated_at;
+  }
+
   const activeNotes = $derived(notes.filter((n) => !n.deleted && !n.purged));
-  const sortedActiveNotes = $derived(
-    [...activeNotes].sort((a, b) =>
-      a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : b.updated_at - a.updated_at
-    )
-  );
+  const sortedActiveNotes = $derived([...activeNotes].sort(compareActiveNotes));
   const trashedNotes = $derived(notes.filter((n) => n.deleted && !n.purged));
   const dirtyCount = $derived(notes.filter((n) => n.dirty).length);
 
@@ -199,10 +208,8 @@
         return terms.every((term) => haystack.includes(term));
       })
       .sort((a, b) => {
-        if (!showTrash && a.pinned !== b.pinned) {
-          return a.pinned ? -1 : 1;
-        }
-        return b.updated_at - a.updated_at;
+        if (showTrash) return b.updated_at - a.updated_at;
+        return compareActiveNotes(a, b);
       });
   });
 
@@ -269,7 +276,7 @@
   function pickInitialNote(list: Note[]) {
     const sorted = list
       .filter((n) => !n.deleted && !n.purged)
-      .sort((a, b) => (a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : b.updated_at - a.updated_at));
+      .sort(compareActiveNotes);
     const preferred =
       prefs.lastSelectedNoteId &&
       sorted.some((n) => n.id === prefs.lastSelectedNoteId)
@@ -778,11 +785,20 @@
     scheduleSync(250);
   }
 
+  function nextTopSortOrder(): number | undefined {
+    const orders = activeNotes
+      .filter((n) => !n.pinned && typeof n.sortOrder === 'number')
+      .map((n) => n.sortOrder as number);
+    if (orders.length === 0) return undefined;
+    return Math.min(...orders) - 1000;
+  }
+
   async function handleNewNote() {
     showTrash = false;
     aiChatOpen = false;
     const created = createEmptyNote({
-      tags: selectedTag ? [selectedTag] : []
+      tags: selectedTag ? [selectedTag] : [],
+      sortOrder: nextTopSortOrder()
     });
     notes = [created, ...notes];
     selectedNoteId = created.id;
@@ -797,13 +813,99 @@
     const created = createEmptyNote({
       title,
       content,
-      tags: selectedTag ? [selectedTag] : []
+      tags: selectedTag ? [selectedTag] : [],
+      sortOrder: nextTopSortOrder()
     });
     notes = [created, ...notes];
     selectedNoteId = created.id;
     prefs = { ...prefs, lastSelectedNoteId: created.id, editorMode: 'preview' };
     compactView = 'editor';
     await saveImmediately(created);
+  }
+
+  async function handleReorderNote(
+    draggedId: string,
+    targetId: string,
+    position: 'before' | 'after'
+  ) {
+    if (!draggedId || !targetId || draggedId === targetId) return;
+    const ordered = [...sortedActiveNotes];
+    const dragIdx = ordered.findIndex((n) => n.id === draggedId);
+    const targetIdx = ordered.findIndex((n) => n.id === targetId);
+    if (dragIdx < 0 || targetIdx < 0) return;
+
+    const targetPinned = ordered[targetIdx].pinned;
+    const [dragged] = ordered.splice(dragIdx, 1);
+    const newTargetIdx = ordered.findIndex((n) => n.id === targetId);
+    if (newTargetIdx < 0) return;
+
+    const insertIdx = position === 'before' ? newTargetIdx : newTargetIdx + 1;
+    const movedBase: Note = { ...dragged, pinned: targetPinned };
+    ordered.splice(insertIdx, 0, movedBase);
+
+    const group = ordered.filter((n) => n.pinned === targetPinned);
+    const groupIdx = group.findIndex((n) => n.id === draggedId);
+    const prev = groupIdx > 0 ? group[groupIdx - 1] : null;
+    const next = groupIdx < group.length - 1 ? group[groupIdx + 1] : null;
+
+    const allHaveOrder = group.every((n) => n.id === draggedId || typeof n.sortOrder === 'number');
+    let fastOrder: number | null = null;
+
+    if (allHaveOrder) {
+      if (prev && next) {
+        const diff = (next.sortOrder as number) - (prev.sortOrder as number);
+        if (diff > 0.01) {
+          fastOrder = (prev.sortOrder as number) + diff / 2;
+        }
+      } else if (prev && !next) {
+        fastOrder = (prev.sortOrder as number) + 1000;
+      } else if (!prev && next) {
+        fastOrder = (next.sortOrder as number) - 1000;
+      } else {
+        fastOrder = 1000;
+      }
+    }
+
+    const now = Date.now();
+
+    if (fastOrder !== null) {
+      const updated: Note = {
+        ...dragged,
+        pinned: targetPinned,
+        sortOrder: fastOrder,
+        updated_at: Math.max(now, dragged.updated_at + 1),
+        dirty: true
+      };
+      notes = notes.map((n) => (n.id === draggedId ? updated : n));
+      await saveImmediately(updated);
+      return;
+    }
+
+    // First manual reorder or tight gap: assign clean spaced sortOrder to this group
+    const updates = new Map<string, Note>();
+    group.forEach((item, idx) => {
+      const desiredOrder = (idx + 1) * 1000;
+      const orig = notes.find((n) => n.id === item.id);
+      if (!orig) return;
+      if (orig.sortOrder !== desiredOrder || orig.pinned !== targetPinned) {
+        updates.set(orig.id, {
+          ...orig,
+          pinned: targetPinned,
+          sortOrder: desiredOrder,
+          updated_at: Math.max(now, orig.updated_at + 1),
+          dirty: true
+        });
+      }
+    });
+
+    if (updates.size === 0) return;
+    notes = notes.map((n) => updates.get(n.id) ?? n);
+    saveStatus = 'saving';
+    for (const u of updates.values()) {
+      await persistNote({ ...u, tags: [...u.tags] }, masterKey);
+    }
+    saveStatus = 'saved';
+    scheduleSync(200);
   }
 
   async function handleRunNoteAiAction(
@@ -1566,6 +1668,8 @@
             onRestoreNote={handleRestoreNote}
             onPermanentDelete={handlePermanentDelete}
             onEmptyTrash={() => void handleEmptyTrash()}
+            onReorderNote={(draggedId, targetId, position) =>
+              void handleReorderNote(draggedId, targetId, position)}
             onNewNote={handleNewNote}
           />
         </div>

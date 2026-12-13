@@ -224,6 +224,7 @@ export async function encryptNote(
     content: note.purged ? '' : note.content,
     tags: note.purged ? [] : note.tags,
     pinned: note.purged ? false : note.pinned,
+    sortOrder: !note.purged && typeof note.sortOrder === 'number' ? note.sortOrder : undefined,
     secret: !note.purged && note.secret ? true : undefined,
     purged: note.purged ? true : undefined,
     color: !note.purged && note.color && note.color !== 'default' ? note.color : undefined,
@@ -267,6 +268,10 @@ export async function decryptNote(
       ? parsed.tags.filter((t): t is string => typeof t === 'string')
       : [],
     pinned: Boolean(parsed.pinned),
+    sortOrder:
+      typeof parsed.sortOrder === 'number' && Number.isFinite(parsed.sortOrder)
+        ? parsed.sortOrder
+        : undefined,
     secret: Boolean(parsed.secret),
     purged: Boolean(parsed.purged),
     color: parsed.color ?? 'default',

@@ -132,6 +132,7 @@
   });
   let voiceError = $state<string | null>(null);
   let isSpeaking = $state(false);
+  let isSpeechLoading = $state(false);
 
   onMount(() => {
     const unsubWhisper = subscribeWhisperState((s) => {
@@ -227,6 +228,7 @@
 
     stopSpeaking();
     isSpeaking = false;
+    isSpeechLoading = false;
     recSeconds = 0;
     recLevel = 0;
     const sessionId = ++dictationSessionId;
@@ -277,6 +279,7 @@
     if (isSpeaking) {
       stopSpeaking();
       isSpeaking = false;
+      isSpeechLoading = false;
       return;
     }
 
@@ -291,10 +294,16 @@
     }
 
     speakText(textToRead, voiceSettings, {
+      isSecret: Boolean(note.secret),
       onStart: () => (isSpeaking = true),
-      onEnd: () => (isSpeaking = false),
+      onLoadingChange: (loading) => (isSpeechLoading = loading),
+      onEnd: () => {
+        isSpeaking = false;
+        isSpeechLoading = false;
+      },
       onError: (msg) => {
         isSpeaking = false;
+        isSpeechLoading = false;
         voiceError = msg;
       }
     });
@@ -336,6 +345,7 @@
       handleCancelDictation();
       stopSpeaking();
       isSpeaking = false;
+      isSpeechLoading = false;
     }
   });
 
@@ -1369,7 +1379,7 @@
     </div>
   {/if}
 
-  {#if isRecording || isTranscribing || (isSpeaking && (piperProgress.phase === 'downloading' || piperProgress.phase === 'synthesizing')) || voiceError}
+  {#if isRecording || isTranscribing || (isSpeaking && (isSpeechLoading || piperProgress.phase === 'downloading' || piperProgress.phase === 'synthesizing')) || voiceError}
     <div class="voice-bar" class:error={Boolean(voiceError)}>
       {#if isRecording}
         <span class="rec-dot"></span>
@@ -1408,10 +1418,12 @@
             <div class="level-fill accent" style="width: {whisperProgress.progress}%"></div>
           </div>
         {/if}
-      {:else if isSpeaking && (piperProgress.phase === 'downloading' || piperProgress.phase === 'synthesizing')}
+      {:else if isSpeaking && (isSpeechLoading || piperProgress.phase === 'downloading' || piperProgress.phase === 'synthesizing')}
         <span class="voice-text">
           {#if piperProgress.phase === 'downloading'}
             Sťahujem lokálny hlas (Piper)… <strong>{piperProgress.progress} %</strong>
+          {:else if isSpeechLoading}
+            Generujem hlas (ElevenLabs)…
           {:else}
             Pripravujem prirodzený hlas (Piper)…
           {/if}

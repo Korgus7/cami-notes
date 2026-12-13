@@ -94,6 +94,10 @@ export function createEmptyNote(partial: Partial<Note> = {}): Note {
     content: partial.content ?? '',
     tags: partial.tags ?? [],
     pinned: partial.pinned ?? false,
+    sortOrder:
+      typeof partial.sortOrder === 'number' && Number.isFinite(partial.sortOrder)
+        ? partial.sortOrder
+        : undefined,
     secret: partial.secret ?? false,
     purged: partial.purged ?? false,
     color: partial.color ?? 'default',
@@ -113,6 +117,10 @@ function sanitizeNote(note: Note): Note {
     content: note.content,
     tags: Array.from(new Set(note.tags.map(normalizeTag).filter(Boolean))),
     pinned: Boolean(note.pinned),
+    sortOrder:
+      typeof note.sortOrder === 'number' && Number.isFinite(note.sortOrder)
+        ? note.sortOrder
+        : undefined,
     secret: Boolean(note.secret),
     purged: Boolean(note.purged),
     color: note.color ?? 'default',

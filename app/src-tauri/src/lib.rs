@@ -630,6 +630,11 @@ pub fn run() {
             ai::ai_save_api_key,
             ai::ai_delete_api_key,
             ai::ai_complete,
+            ai::elevenlabs_get_key_status,
+            ai::elevenlabs_save_api_key,
+            ai::elevenlabs_delete_api_key,
+            ai::elevenlabs_list_voices,
+            ai::elevenlabs_synthesize,
             updater::get_app_version,
             updater::check_for_update,
             updater::install_windows_update

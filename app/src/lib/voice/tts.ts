@@ -1,5 +1,6 @@
 import type { VoiceSettings } from '$lib/voice/settings';
 import { synthesizeWithPiper } from '$lib/voice/piperClient';
+import { synthesizeWithElevenLabs } from '$lib/voice/elevenlabsClient';
 
 export interface TtsVoiceOption {
   uri: string;
@@ -142,17 +143,23 @@ export function stopSpeaking(): void {
   }
 }
 
-function playWavBuffer(wav: ArrayBuffer, runId: number): Promise<void> {
+function playAudioBuffer(
+  buf: ArrayBuffer,
+  mimeType: string,
+  runId: number,
+  playbackRate = 1.0
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    if (runId !== activeRunId || wav.byteLength <= 44) {
+    if (runId !== activeRunId || buf.byteLength === 0) {
       resolve();
       return;
     }
 
     cleanupActiveAudio();
-    const blob = new Blob([wav], { type: 'audio/wav' });
+    const blob = new Blob([buf], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const audio = new Audio(url);
+    audio.playbackRate = playbackRate;
     activeAudio = audio;
     activeAudioUrl = url;
 
@@ -178,6 +185,81 @@ function playWavBuffer(wav: ArrayBuffer, runId: number): Promise<void> {
       reject(err instanceof Error ? err : new Error('Prehrávanie zvuku zlyhalo.'));
     });
   });
+}
+
+function playWavBuffer(wav: ArrayBuffer, runId: number): Promise<void> {
+  if (wav.byteLength <= 44) return Promise.resolve();
+  return playAudioBuffer(wav, 'audio/wav', runId);
+}
+
+async function speakWithElevenLabs(
+  trimmed: string,
+  settings: VoiceSettings,
+  runId: number,
+  callbacks?: {
+    onStart?: () => void;
+    onLoadingChange?: (loading: boolean) => void;
+    onEnd?: () => void;
+    onError?: (message: string) => void;
+  }
+): Promise<void> {
+  const chunks = splitIntoChunks(trimmed, 750);
+  if (chunks.length === 0) {
+    callbacks?.onEnd?.();
+    return;
+  }
+
+  callbacks?.onStart?.();
+  callbacks?.onLoadingChange?.(true);
+
+  const apiSpeed = Math.min(1.2, Math.max(0.7, settings.ttsRate || 1.0));
+  // If user requested speed outside ElevenLabs' 0.7..1.2 range, apply remaining delta on playbackRate
+  const extraPlaybackRate =
+    settings.ttsRate > 1.2
+      ? settings.ttsRate / 1.2
+      : settings.ttsRate < 0.7
+        ? settings.ttsRate / 0.7
+        : 1.0;
+
+  try {
+    let nextPromise: Promise<ArrayBuffer> | null = synthesizeWithElevenLabs(
+      chunks[0],
+      settings.elevenLabsVoiceId,
+      settings.elevenLabsModel,
+      apiSpeed
+    );
+
+    for (let i = 0; i < chunks.length; i++) {
+      if (runId !== activeRunId || !nextPromise) return;
+      const mp3 = await nextPromise;
+      if (runId !== activeRunId) return;
+      callbacks?.onLoadingChange?.(false);
+
+      if (i + 1 < chunks.length) {
+        nextPromise = synthesizeWithElevenLabs(
+          chunks[i + 1],
+          settings.elevenLabsVoiceId,
+          settings.elevenLabsModel,
+          apiSpeed
+        );
+      } else {
+        nextPromise = null;
+      }
+
+      await playAudioBuffer(mp3, 'audio/mpeg', runId, extraPlaybackRate);
+    }
+
+    if (runId === activeRunId) {
+      callbacks?.onEnd?.();
+    }
+  } catch (err) {
+    if (runId !== activeRunId) return;
+    callbacks?.onLoadingChange?.(false);
+    const msg =
+      err instanceof Error ? err.message : 'ElevenLabs čítanie zlyhalo.';
+    callbacks?.onError?.(msg);
+    callbacks?.onEnd?.();
+  }
 }
 
 function speakWithSystem(
@@ -300,7 +382,9 @@ export function speakText(
   text: string,
   settings: VoiceSettings,
   callbacks?: {
+    isSecret?: boolean;
     onStart?: () => void;
+    onLoadingChange?: (loading: boolean) => void;
     onEnd?: () => void;
     onError?: (message: string) => void;
   }
@@ -319,7 +403,13 @@ export function speakText(
   stopSpeaking();
   const runId = activeRunId;
 
-  if (settings.ttsEngine === 'piper') {
+  // Never send Secret note content to external cloud TTS — force local offline Piper
+  const effectiveEngine =
+    settings.ttsEngine === 'elevenlabs' && callbacks?.isSecret ? 'piper' : settings.ttsEngine;
+
+  if (effectiveEngine === 'elevenlabs') {
+    void speakWithElevenLabs(trimmed, settings, runId, callbacks);
+  } else if (effectiveEngine === 'piper') {
     void speakWithPiper(trimmed, settings, runId, callbacks);
   } else {
     speakWithSystem(trimmed, settings, runId, callbacks);

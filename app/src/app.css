@@ -204,6 +204,15 @@ button {
     padding: 13px 13px !important;
   }
 
+  .note-card.with-grip {
+    padding-left: 4px !important;
+  }
+
+  .drag-handle {
+    width: 30px !important;
+    opacity: 0.55 !important;
+  }
+
   .mini-action {
     width: 34px !important;
     height: 34px !important;
