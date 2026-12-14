@@ -37,6 +37,8 @@
     syncBadge: string;
     shortcutHint: string | null;
     isRinging: boolean;
+    autoStartVoice?: boolean;
+    onAutoStartVoiceConsumed?: () => void;
     onUpdateTitle: (title: string) => void;
     onUpdateContent: (content: string) => void;
     onUpdateTags: (tags: string[]) => void;
@@ -58,6 +60,8 @@
     syncBadge,
     shortcutHint,
     isRinging,
+    autoStartVoice = false,
+    onAutoStartVoiceConsumed,
     onUpdateTitle,
     onUpdateContent,
     onUpdateTags,
@@ -94,6 +98,7 @@
   // Track last markdown emitted by our own contenteditable so $effect never resets caret while typing
   let lastSyncedMd = '';
   let lastSyncedNoteId = '';
+  let isComposing = false;
 
   const attachments = $derived(note.attachments ?? []);
   const audioAttachments = $derived(attachments.filter(isAudioAttachment));
@@ -264,10 +269,18 @@
   });
 
   $effect(() => {
+    if (autoStartVoice && note.id === lastNoteId && !note.deleted && !isRecording) {
+      onAutoStartVoiceConsumed?.();
+      void handleToggleVoiceRecord();
+    }
+  });
+
+  $effect(() => {
     const el = editorEl;
     const content = note.content;
     const id = note.id;
     if (!el) return;
+    if (isComposing && id === lastSyncedNoteId) return;
     if (id !== lastSyncedNoteId || content !== lastSyncedMd) {
       lastSyncedNoteId = id;
       lastSyncedMd = content;
@@ -283,7 +296,23 @@
     if (md !== note.content) {
       onUpdateContent(md);
     }
-    refreshFormatState();
+    if (showFormatBar && !isComposing) {
+      refreshFormatState();
+    }
+  }
+
+  function handleEditorInput() {
+    if (isComposing) return;
+    syncFromEditor();
+  }
+
+  function handleCompositionStart() {
+    isComposing = true;
+  }
+
+  function handleCompositionEnd() {
+    isComposing = false;
+    syncFromEditor();
   }
 
   function findAncestorInEditor(tagNames: string[]): HTMLElement | null {
@@ -305,7 +334,7 @@
   }
 
   function refreshFormatState() {
-    if (!editorEl) return;
+    if (!editorEl || !showFormatBar || isComposing) return;
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0 || !sel.anchorNode || !editorEl.contains(sel.anchorNode)) {
       fmtActive = {
@@ -1247,8 +1276,11 @@
       aria-multiline="true"
       aria-label="Obsah poznámky"
       data-placeholder="Začni písať poznámku…"
-      spellcheck="true"
-      oninput={syncFromEditor}
+      spellcheck={isDesktop}
+      autocapitalize="sentences"
+      oncompositionstart={handleCompositionStart}
+      oncompositionend={handleCompositionEnd}
+      oninput={handleEditorInput}
       onkeyup={refreshFormatState}
       onmouseup={refreshFormatState}
       onfocus={refreshFormatState}

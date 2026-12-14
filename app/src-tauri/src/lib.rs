@@ -1,6 +1,6 @@
 mod updater;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -403,6 +403,86 @@ const AUTOSTART_REG_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run
 #[cfg(target_os = "windows")]
 const AUTOSTART_VALUE_NAME: &str = "CamiNotes";
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedImagePayload {
+    pub name: String,
+    pub mime_type: String,
+    pub size: usize,
+    pub data_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAndroidAction {
+    pub id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub images: Vec<SharedImagePayload>,
+    #[serde(default)]
+    pub created_at: u64,
+}
+
+#[tauri::command]
+fn take_pending_android_actions(app: AppHandle) -> Vec<PendingAndroidAction> {
+    #[cfg(target_os = "android")]
+    {
+        use std::path::PathBuf;
+
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Ok(dir) = app.path().app_data_dir() {
+            candidates.push(dir.join("pending_android_actions.json"));
+            if let Some(parent) = dir.parent() {
+                candidates.push(parent.join("pending_android_actions.json"));
+            }
+        }
+        if let Ok(dir) = app.path().app_local_data_dir() {
+            candidates.push(dir.join("pending_android_actions.json"));
+        }
+        if let Ok(dir) = app.path().app_cache_dir() {
+            if let Some(parent) = dir.parent() {
+                candidates.push(parent.join("files").join("pending_android_actions.json"));
+            }
+        }
+
+        let mut unique: Vec<PathBuf> = Vec::new();
+        for p in candidates {
+            if !unique.contains(&p) {
+                unique.push(p);
+            }
+        }
+
+        let mut actions: Vec<PendingAndroidAction> = Vec::new();
+        for path in unique {
+            if !path.exists() {
+                continue;
+            }
+            let taking = path.with_extension("taking.json");
+            let read_target = if std::fs::rename(&path, &taking).is_ok() {
+                taking
+            } else {
+                path.clone()
+            };
+            if let Ok(raw) = std::fs::read_to_string(&read_target) {
+                if let Ok(mut parsed) = serde_json::from_str::<Vec<PendingAndroidAction>>(&raw) {
+                    actions.append(&mut parsed);
+                }
+            }
+            let _ = std::fs::remove_file(&read_target);
+        }
+        actions
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Vec::new()
+    }
+}
+
 #[tauri::command]
 fn get_autostart() -> Result<bool, String> {
     #[cfg(target_os = "windows")]
@@ -634,6 +714,7 @@ pub fn run() {
             toggle_window,
             quit_app,
             request_user_attention,
+            take_pending_android_actions,
             get_autostart,
             set_autostart,
             updater::get_app_version,

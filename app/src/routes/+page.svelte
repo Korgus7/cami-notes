@@ -5,6 +5,7 @@
     AppPrefs,
     DockEdge,
     Note,
+    NoteAttachment,
     PanelState,
     SyncStatus,
     ThemeMode,
@@ -14,6 +15,7 @@
     clearEncryptedStore,
     clearPlainNotesStore,
     createEmptyNote,
+    generateUuid,
     loadDecryptedNotes,
     migratePlainNotesToEncrypted,
     persistNote,
@@ -61,6 +63,7 @@
     listenUpdateProgress,
     type UpdateCheckResult
   } from '$lib/tauri/updater';
+  import { takePendingAndroidActions } from '$lib/tauri/androidActions';
   import TopBar from '$lib/components/TopBar.svelte';
   import NotesList from '$lib/components/NotesList.svelte';
   import NoteEditor from '$lib/components/NoteEditor.svelte';
@@ -118,11 +121,15 @@
   let saveStatus = $state<'saved' | 'saving'>('saved');
   let undoToast = $state<{ noteId: string; title: string } | null>(null);
   let ringingNoteIds = $state<string[]>([]);
+  let autoRecordNoteId = $state<string | null>(null);
+  let panelStateReady = $state(false);
 
   let pendingSaveNote: Note | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  let androidCheckTimers: ReturnType<typeof setTimeout>[] = [];
+  let androidActionBusy = false;
   let syncInFlight = false;
   let syncQueued = false;
   const chimeMeta = new Map<string, { count: number; lastAt: number }>();
@@ -761,7 +768,7 @@
     return Math.min(...orders) - 1000;
   }
 
-  async function handleNewNote() {
+  async function handleNewNote(): Promise<Note> {
     showTrash = false;
     const created = createEmptyNote({
       tags: selectedTag ? [selectedTag] : [],
@@ -772,7 +779,79 @@
     prefs = { ...prefs, lastSelectedNoteId: created.id, editorMode: 'write' };
     compactView = 'editor';
     await saveImmediately(created);
+    return created;
   }
+
+  async function processPendingAndroidActions() {
+    if (androidActionBusy || loading || isLocked || !panelStateReady || panelState.isDesktop) {
+      return;
+    }
+    androidActionBusy = true;
+    try {
+      const actions = await takePendingAndroidActions();
+      if (actions.length === 0) return;
+
+      for (const action of actions) {
+        if (action.kind === 'new_note') {
+          await handleNewNote();
+        } else if (action.kind === 'new_voice_note') {
+          const created = await handleNewNote();
+          autoRecordNoteId = created.id;
+        } else if (action.kind === 'share') {
+          const sharedAttachments: NoteAttachment[] = (action.images ?? [])
+            .filter((img) => img && typeof img.dataUrl === 'string' && img.dataUrl.length > 0)
+            .map((img) => ({
+              id: generateUuid(),
+              name: img.name || 'fotka.jpg',
+              mimeType: img.mimeType || 'image/jpeg',
+              size: typeof img.size === 'number' ? img.size : 0,
+              dataUrl: img.dataUrl,
+              created_at: action.createdAt || Date.now()
+            }));
+          const title = (action.title ?? '').trim();
+          const content = (action.text ?? '').trim();
+          if (!title && !content && sharedAttachments.length === 0) continue;
+
+          showTrash = false;
+          selectedTag = null;
+          const created = createEmptyNote({
+            title,
+            content,
+            attachments: sharedAttachments,
+            sortOrder: nextTopSortOrder()
+          });
+          notes = [created, ...notes];
+          selectedNoteId = created.id;
+          prefs = { ...prefs, lastSelectedNoteId: created.id, editorMode: 'write' };
+          compactView = 'editor';
+          await saveImmediately(created);
+        }
+      }
+    } finally {
+      androidActionBusy = false;
+    }
+  }
+
+  function clearAndroidActionTimers() {
+    for (const t of androidCheckTimers) clearTimeout(t);
+    androidCheckTimers = [];
+  }
+
+  function scheduleAndroidActionChecks() {
+    if (!panelStateReady || panelState.isDesktop || loading || isLocked) return;
+    clearAndroidActionTimers();
+    void processPendingAndroidActions();
+    androidCheckTimers = [
+      setTimeout(() => void processPendingAndroidActions(), 450),
+      setTimeout(() => void processPendingAndroidActions(), 1400)
+    ];
+  }
+
+  $effect(() => {
+    if (panelStateReady && !loading && !isLocked && !panelState.isDesktop) {
+      scheduleAndroidActionChecks();
+    }
+  });
 
   async function handleReorderNote(
     draggedId: string,
@@ -1225,6 +1304,7 @@
     window.addEventListener('online', onOnline);
 
     const onWindowFocus = () => {
+      scheduleAndroidActionChecks();
       if (vaultMeta.mode === 'synced' && masterKey && navigator.onLine) {
         void triggerSync({ forceFullPull: true, silent: true });
       }
@@ -1232,6 +1312,9 @@
     window.addEventListener('focus', onWindowFocus);
 
     const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        scheduleAndroidActionChecks();
+      }
       if (vaultMeta.mode !== 'synced' || !masterKey) return;
       if (document.visibilityState === 'hidden') {
         if (pendingSaveNote) {
@@ -1350,6 +1433,7 @@
         getAppVersion().catch(() => '')
       ]);
       panelState = state;
+      panelStateReady = true;
       autostartEnabled = auto;
       appVersion = version;
 
@@ -1407,6 +1491,7 @@
       if (saveTimer) clearTimeout(saveTimer);
       if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
       if (toastTimer) clearTimeout(toastTimer);
+      clearAndroidActionTimers();
     };
   });
 </script>
@@ -1591,6 +1676,8 @@
               syncBadge={editorSyncBadge}
               {shortcutHint}
               isRinging={ringingNoteIds.includes(selectedNote.id)}
+              autoStartVoice={autoRecordNoteId === selectedNote.id}
+              onAutoStartVoiceConsumed={() => (autoRecordNoteId = null)}
               onUpdateTitle={(title) => updateSelectedNote({ title })}
               onUpdateContent={(content) => updateSelectedNote({ content })}
               onUpdateTags={(tags) => updateSelectedNote({ tags }, true)}
