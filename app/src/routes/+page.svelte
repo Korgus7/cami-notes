@@ -61,16 +61,11 @@
     listenUpdateProgress,
     type UpdateCheckResult
   } from '$lib/tauri/updater';
-  import type { AiKeyStatus, AiNoteAction, AiSettings } from '$lib/ai/types';
-  import { loadAiSettings, saveAiSettings } from '$lib/ai/settings';
-  import { getAiKeyStatus, runNoteAiAction } from '$lib/ai/client';
-  import { loadVoiceSettings, saveVoiceSettings, type VoiceSettings } from '$lib/voice/settings';
   import TopBar from '$lib/components/TopBar.svelte';
   import NotesList from '$lib/components/NotesList.svelte';
   import NoteEditor from '$lib/components/NoteEditor.svelte';
   import UnlockScreen from '$lib/components/UnlockScreen.svelte';
   import AccountModal from '$lib/components/AccountModal.svelte';
-  import AiChatPanel from '$lib/components/AiChatPanel.svelte';
   import PeekingTabs from '$lib/components/PeekingTabs.svelte';
 
   let notes = $state<Note[]>([]);
@@ -106,21 +101,10 @@
   let unlockError = $state<string | null>(null);
   let syncStatus = $state<SyncStatus>({ state: 'idle', message: 'Lokálny režim' });
 
-  // Phase 3: Optional AI module state (hidden unless enabled + key present in OS keystore)
-  let aiSettings = $state<AiSettings>(loadAiSettings());
-  let aiKeyStatus = $state<AiKeyStatus>({
-    gemini: false,
-    claude: false,
-    openai: false,
-    keystore: 'Windows Credential Manager'
-  });
-  let aiChatOpen = $state(false);
-
-  // Phase 4: Mobile biometric, desktop autostart & local voice (Whisper + TTS)
+  // Phase 4: Mobile biometric & desktop autostart
   let biometricAvailable = $state(false);
   let biometricLabel = $state('Odtlačok prsta');
   let autostartEnabled = $state(false);
-  let voiceSettings = $state<VoiceSettings>(loadVoiceSettings());
 
   // Automatic updates (GitHub Releases)
   let appVersion = $state('');
@@ -144,7 +128,6 @@
   const chimeMeta = new Map<string, { count: number; lastAt: number }>();
 
   const isLocked = $derived(vaultMeta.mode !== 'none' && masterKey === null);
-  const aiActive = $derived(aiSettings.enabled && aiKeyStatus[aiSettings.provider]);
   const isWide = $derived(viewportWidth >= 700);
 
   const resolvedTheme = $derived<'dark' | 'light'>(
@@ -252,20 +235,6 @@
 
   $effect(() => {
     savePrefs(prefs);
-  });
-
-  $effect(() => {
-    saveAiSettings(aiSettings);
-  });
-
-  $effect(() => {
-    saveVoiceSettings(voiceSettings);
-  });
-
-  $effect(() => {
-    if (!aiActive && aiChatOpen) {
-      aiChatOpen = false;
-    }
   });
 
   function updateVaultMeta(next: VaultMeta) {
@@ -739,7 +708,6 @@
     selectedNoteId = null;
     searchQuery = '';
     showAccountModal = false;
-    aiChatOpen = false;
     unlockError = null;
   }
 
@@ -795,7 +763,6 @@
 
   async function handleNewNote() {
     showTrash = false;
-    aiChatOpen = false;
     const created = createEmptyNote({
       tags: selectedTag ? [selectedTag] : [],
       sortOrder: nextTopSortOrder()
@@ -803,22 +770,6 @@
     notes = [created, ...notes];
     selectedNoteId = created.id;
     prefs = { ...prefs, lastSelectedNoteId: created.id, editorMode: 'write' };
-    compactView = 'editor';
-    await saveImmediately(created);
-  }
-
-  async function handleCreateNoteFromAi(title: string, content: string) {
-    showTrash = false;
-    aiChatOpen = false;
-    const created = createEmptyNote({
-      title,
-      content,
-      tags: selectedTag ? [selectedTag] : [],
-      sortOrder: nextTopSortOrder()
-    });
-    notes = [created, ...notes];
-    selectedNoteId = created.id;
-    prefs = { ...prefs, lastSelectedNoteId: created.id, editorMode: 'preview' };
     compactView = 'editor';
     await saveImmediately(created);
   }
@@ -840,8 +791,7 @@
     if (newTargetIdx < 0) return;
 
     const insertIdx = position === 'before' ? newTargetIdx : newTargetIdx + 1;
-    const movedBase: Note = { ...dragged, pinned: targetPinned };
-    ordered.splice(insertIdx, 0, movedBase);
+    ordered.splice(insertIdx, 0, { ...dragged, pinned: targetPinned });
 
     const group = ordered.filter((n) => n.pinned === targetPinned);
     const groupIdx = group.findIndex((n) => n.id === draggedId);
@@ -881,7 +831,6 @@
       return;
     }
 
-    // First manual reorder or tight gap: assign clean spaced sortOrder to this group
     const updates = new Map<string, Note>();
     group.forEach((item, idx) => {
       const desiredOrder = (idx + 1) * 1000;
@@ -906,19 +855,6 @@
     }
     saveStatus = 'saved';
     scheduleSync(200);
-  }
-
-  async function handleRunNoteAiAction(
-    action: AiNoteAction,
-    customInstruction?: string
-  ): Promise<{ text: string; model: string }> {
-    if (!selectedNote) {
-      throw new Error('Nie je vybraná žiadna poznámka.');
-    }
-    if (selectedNote.secret) {
-      throw new Error('Táto poznámka je označená ako Tajná — AI k nej nemá prístup.');
-    }
-    return runNoteAiAction(aiSettings, selectedNote, action, customInstruction);
   }
 
   function handleSelectNote(id: string) {
@@ -987,20 +923,7 @@
     const updated: Note = {
       ...target,
       pinned: !target.pinned,
-      updated_at: Date.now(),
-      dirty: true
-    };
-    notes = notes.map((n) => (n.id === id ? updated : n));
-    await saveImmediately(updated);
-  }
-
-  async function handleToggleSecret(id: string) {
-    const target = notes.find((n) => n.id === id);
-    if (!target || target.deleted) return;
-    const updated: Note = {
-      ...target,
-      secret: !target.secret,
-      updated_at: Date.now(),
+      updated_at: Math.max(Date.now(), target.updated_at + 1),
       dirty: true
     };
     notes = notes.map((n) => (n.id === id ? updated : n));
@@ -1232,7 +1155,6 @@
     }
 
     showTrash = false;
-    aiChatOpen = false;
     selectedTag = null;
 
     if (options?.noteId) {
@@ -1422,14 +1344,12 @@
       }
       loading = false;
 
-      const [state, keys, auto, version] = await Promise.all([
+      const [state, auto, version] = await Promise.all([
         getPanelState().catch(() => panelState),
-        getAiKeyStatus().catch(() => aiKeyStatus),
         getAutostart().catch(() => false),
         getAppVersion().catch(() => '')
       ]);
       panelState = state;
-      aiKeyStatus = keys;
       autostartEnabled = auto;
       appVersion = version;
 
@@ -1518,11 +1438,8 @@
     vaultMode={vaultMeta.mode}
     {syncStatus}
     {dirtyCount}
-    {aiActive}
-    {aiChatOpen}
     onBack={() => (compactView = 'list')}
     onNewNote={handleNewNote}
-    onToggleAiChat={() => (aiChatOpen = !aiChatOpen)}
     onOpenAccount={() => {
       authError = null;
       showAccountModal = true;
@@ -1624,19 +1541,6 @@
       onUnlockBiometric={() => void handleUnlockBiometric()}
       onResetVault={() => void handleResetOrLogout()}
     />
-  {:else if aiActive && aiChatOpen && !isWide}
-    <main class="workspace">
-      <div class="editor-slot">
-        <AiChatPanel
-          settings={aiSettings}
-          allNotes={notes}
-          {filteredNotes}
-          currentNote={selectedNote}
-          onClose={() => (aiChatOpen = false)}
-          onSaveAsNote={(title, content) => void handleCreateNoteFromAi(title, content)}
-        />
-      </div>
-    </main>
   {:else}
     <main class="workspace" class:wide={isWide}>
       {#if isWide || compactView === 'list'}
@@ -1677,29 +1581,16 @@
 
       {#if isWide || compactView === 'editor'}
         <div class="editor-slot">
-          {#if aiActive && aiChatOpen && isWide}
-            <AiChatPanel
-              settings={aiSettings}
-              allNotes={notes}
-              {filteredNotes}
-              currentNote={selectedNote}
-              onClose={() => (aiChatOpen = false)}
-              onSaveAsNote={(title, content) => void handleCreateNoteFromAi(title, content)}
-            />
-          {:else if selectedNote}
+          {#if selectedNote}
             <NoteEditor
               note={selectedNote}
               isDesktop={panelState.isDesktop}
               fontSize={prefs.fontSize}
-              {voiceSettings}
               availableTags={allTagNames}
               {saveStatus}
               syncBadge={editorSyncBadge}
               {shortcutHint}
-              {aiActive}
               isRinging={ringingNoteIds.includes(selectedNote.id)}
-              onRunAiAction={handleRunNoteAiAction}
-              onCreateNoteFromAi={(title, content) => void handleCreateNoteFromAi(title, content)}
               onUpdateTitle={(title) => updateSelectedNote({ title })}
               onUpdateContent={(content) => updateSelectedNote({ content })}
               onUpdateTags={(tags) => updateSelectedNote({ tags }, true)}
@@ -1714,8 +1605,6 @@
                 updateSelectedNote({ reminder_at }, true);
               }}
               onChangeFontSize={handleChangeFontSize}
-              onTogglePin={() => void handleTogglePin(selectedNote.id)}
-              onToggleSecret={() => void handleToggleSecret(selectedNote.id)}
               onDelete={() => void handleSoftDelete(selectedNote.id)}
               onRestore={() => void handleRestoreNote(selectedNote.id)}
               onPermanentDelete={() => void handlePermanentDelete(selectedNote.id)}
@@ -1739,9 +1628,6 @@
       {pendingRecoveryKey}
       busy={authBusy}
       error={authError}
-      {aiSettings}
-      {aiKeyStatus}
-      {voiceSettings}
       {biometricAvailable}
       {biometricLabel}
       isDesktop={panelState.isDesktop}
@@ -1754,9 +1640,6 @@
       {updateError}
       onCheckForUpdate={() => void handleCheckForUpdate(false)}
       onInstallUpdate={() => void handleInstallUpdate()}
-      onUpdateAiSettings={(next) => (aiSettings = next)}
-      onUpdateAiKeyStatus={(next) => (aiKeyStatus = next)}
-      onUpdateVoiceSettings={(next) => (voiceSettings = next)}
       onToggleAutostart={(v) => void handleToggleAutostart(v)}
       onEnableBiometric={(pw) => handleEnableBiometric(pw)}
       onDisableBiometric={handleDisableBiometric}

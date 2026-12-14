@@ -2,6 +2,7 @@
   import type { Note, SyncStatus, VaultMeta } from '$lib/types';
   import { extractPreviewSnippet, formatRelativeTime } from '$lib/utils/markdown';
   import { getCustomNoteStyle } from '$lib/utils/colors';
+  import { isAudioAttachment } from '$lib/utils/attachments';
   import { formatReminderTime } from '$lib/utils/reminders';
 
   interface TagCount {
@@ -356,16 +357,6 @@
               <div class="note-card-main">
               <div class="note-header">
                 <span class="note-title">
-                  {#if note.pinned && !note.deleted}
-                    <span class="pin-mark" title="Pripnutá">★</span>
-                  {/if}
-                  {#if note.secret && !note.deleted}
-                    <span class="secret-mark" title="Tajná poznámka (bez AI)">
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
-                        <path fill-rule="evenodd" clip-rule="evenodd" d="M7 10V7.5a5 5 0 0 1 10 0V10h1.5A2.5 2.5 0 0 1 21 12.5v7A2.5 2.5 0 0 1 18.5 22h-13A2.5 2.5 0 0 1 3 19.5v-7A2.5 2.5 0 0 1 5.5 10H7Zm2.2 0h5.6V7.5a2.8 2.8 0 1 0-5.6 0V10Z" />
-                      </svg>
-                    </span>
-                  {/if}
                   {note.title.trim() || 'Bez názvu'}
                 </span>
 
@@ -381,10 +372,12 @@
                           e.stopPropagation();
                           onTogglePin(note.id);
                         }}
-                        title={note.pinned ? 'Odopnúť' : 'Pripnúť navrch'}
-                        aria-label={note.pinned ? 'Odopnúť' : 'Pripnúť navrch'}
+                        title={note.pinned ? 'Odopnúť poznámku' : 'Pripnúť navrch'}
+                        aria-label={note.pinned ? 'Odopnúť poznámku' : 'Pripnúť navrch'}
                       >
-                        ★
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill={note.pinned ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <polygon points="12 2.5 15.1 8.6 21.8 9.6 16.9 14.3 18.1 21 12 17.8 5.9 21 7.1 14.3 2.2 9.6 8.9 8.6 12 2.5" />
+                        </svg>
                       </button>
                       <button
                         type="button"
@@ -445,12 +438,25 @@
                     </span>
                   {/if}
                   {#if note.attachments && note.attachments.length > 0}
-                    <span class="mini-tag attach-tag" title="Počet príloh">
-                      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-                      </svg>
-                      <span>{note.attachments.length}</span>
-                    </span>
+                    {@const audioCount = note.attachments.filter(isAudioAttachment).length}
+                    {@const otherCount = note.attachments.length - audioCount}
+                    {#if audioCount > 0}
+                      <span class="mini-tag attach-tag" title="Hlasové poznámky">
+                        <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true">
+                          <path d="M12 2a3.5 3.5 0 0 0-3.5 3.5v6a3.5 3.5 0 1 0 7 0v-6A3.5 3.5 0 0 0 12 2Z" />
+                          <path d="M6.5 11.5a1 1 0 1 0-2 0 7.5 7.5 0 0 0 6.5 7.43V21H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.07a7.5 7.5 0 0 0 6.5-7.43 1 1 0 1 0-2 0 5.5 5.5 0 1 1-11 0Z" />
+                        </svg>
+                        <span>{audioCount}</span>
+                      </span>
+                    {/if}
+                    {#if otherCount > 0}
+                      <span class="mini-tag attach-tag" title="Počet príloh">
+                        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                        </svg>
+                        <span>{otherCount}</span>
+                      </span>
+                    {/if}
                   {/if}
                   {#each note.tags as tag (tag)}
                     <button
@@ -843,20 +849,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
-  }
-
-  .pin-mark {
-    color: var(--pin);
-    margin-right: 3px;
-    font-size: 0.9em;
-  }
-
-  .secret-mark {
-    display: inline-flex;
-    align-items: center;
-    vertical-align: -1px;
-    margin-right: 4px;
-    opacity: 0.85;
   }
 
   .note-time {

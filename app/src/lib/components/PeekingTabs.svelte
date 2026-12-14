@@ -43,7 +43,7 @@
         onclick={() => onOpenNote(note.id)}
         title={isRinging ? `PRIPOMIENKA: ${label}` : label}
       >
-        <span>{isRinging ? `! ${label}` : note.pinned ? `★ ${label}` : label}</span>
+        <span>{isRinging ? `! ${label}` : label}</span>
       </button>
     {/each}
   {/if}

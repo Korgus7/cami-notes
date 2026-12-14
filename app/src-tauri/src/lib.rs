@@ -1,4 +1,3 @@
-mod ai;
 mod updater;
 
 use serde::Serialize;
@@ -48,10 +47,21 @@ mod single_instance {
     }
 
     /// Ensures only one CamiNotes desktop instance runs per Windows user session.
-    /// If another instance is already running, signals it to expand/focus and returns `false`.
+    /// Uses a distinct mutex name in debug (`tauri dev`) builds so local testing never collides with an installed release.
     pub fn acquire_or_signal_existing() -> bool {
-        let mutex_name = to_wide("Local\\sk.cami.notes.SingleInstance");
-        let wake_name = to_wide("Local\\sk.cami.notes.WakeUp");
+        #[cfg(debug_assertions)]
+        let (mutex_id, wake_id) = (
+            "Local\\sk.cami.notes.SingleInstance.dev",
+            "Local\\sk.cami.notes.WakeUp.dev",
+        );
+        #[cfg(not(debug_assertions))]
+        let (mutex_id, wake_id) = (
+            "Local\\sk.cami.notes.SingleInstance",
+            "Local\\sk.cami.notes.WakeUp",
+        );
+
+        let mutex_name = to_wide(mutex_id);
+        let wake_name = to_wide(wake_id);
 
         unsafe {
             let mutex = CreateMutexW(std::ptr::null(), 1, mutex_name.as_ptr());
@@ -626,15 +636,6 @@ pub fn run() {
             request_user_attention,
             get_autostart,
             set_autostart,
-            ai::ai_get_key_status,
-            ai::ai_save_api_key,
-            ai::ai_delete_api_key,
-            ai::ai_complete,
-            ai::elevenlabs_get_key_status,
-            ai::elevenlabs_save_api_key,
-            ai::elevenlabs_delete_api_key,
-            ai::elevenlabs_list_voices,
-            ai::elevenlabs_synthesize,
             updater::get_app_version,
             updater::check_for_update,
             updater::install_windows_update

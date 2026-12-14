@@ -11,6 +11,11 @@ export function isImageAttachment(att: Pick<NoteAttachment, 'mimeType' | 'name'>
   return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(att.name);
 }
 
+export function isAudioAttachment(att: Pick<NoteAttachment, 'mimeType' | 'name'>): boolean {
+  if (att.mimeType.startsWith('audio/')) return true;
+  return /\.(webm|ogg|opus|mp3|m4a|wav|aac)$/i.test(att.name);
+}
+
 export function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const kb = bytes / 1024;
@@ -157,6 +162,48 @@ export async function processFilesToAttachments(
   }
 
   return { added, errors };
+}
+
+export async function createAudioAttachment(
+  blob: Blob,
+  mimeType: string,
+  durationSec: number,
+  existingAttachments: NoteAttachment[]
+): Promise<NoteAttachment> {
+  if (blob.size === 0) {
+    throw new Error('Nahrávka je prázdna.');
+  }
+  if (blob.size > MAX_SINGLE_FILE_BYTES) {
+    throw new Error(
+      `Hlasová poznámka je príliš veľká (${formatFileSize(blob.size)}). Limit je 3 MB.`
+    );
+  }
+  const currentTotal = existingAttachments.reduce((sum, a) => sum + a.size, 0);
+  if (currentTotal + blob.size > MAX_NOTE_TOTAL_BYTES) {
+    throw new Error('Hlasová poznámka presahuje celkový limit príloh v jednej poznámke (6 MB).');
+  }
+
+  const cleanMime = (mimeType || blob.type || 'audio/webm').split(';')[0].trim();
+  const ext = cleanMime.includes('mp4')
+    ? 'm4a'
+    : cleanMime.includes('ogg')
+      ? 'ogg'
+      : cleanMime.includes('wav')
+        ? 'wav'
+        : 'webm';
+  const m = Math.floor(durationSec / 60);
+  const s = durationSec % 60;
+  const durLabel = `${m}:${s < 10 ? '0' : ''}${s}`;
+  const dataUrl = await readFileAsDataUrl(blob);
+
+  return {
+    id: generateUuid(),
+    name: `Hlasová poznámka ${durLabel}.${ext}`,
+    mimeType: cleanMime,
+    size: blob.size,
+    dataUrl,
+    created_at: Date.now()
+  };
 }
 
 export function downloadAttachment(att: NoteAttachment): void {

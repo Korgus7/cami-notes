@@ -1,11 +1,7 @@
 <script lang="ts">
   import type { SyncStatus, VaultMeta } from '$lib/types';
-  import type { AiKeyStatus, AiSettings } from '$lib/ai/types';
   import type { UpdateCheckResult } from '$lib/tauri/updater';
   import { formatRelativeTime } from '$lib/utils/markdown';
-  import AiSettingsSection from '$lib/components/AiSettingsSection.svelte';
-  import VoiceSettingsSection from '$lib/components/VoiceSettingsSection.svelte';
-  import type { VoiceSettings } from '$lib/voice/settings';
 
   interface Props {
     vaultMeta: VaultMeta;
@@ -14,9 +10,6 @@
     pendingRecoveryKey: string | null;
     busy: boolean;
     error: string | null;
-    aiSettings: AiSettings;
-    aiKeyStatus: AiKeyStatus;
-    voiceSettings: VoiceSettings;
     biometricAvailable: boolean;
     biometricLabel: string;
     isDesktop: boolean;
@@ -29,9 +22,6 @@
     updateError: string | null;
     onCheckForUpdate: () => void;
     onInstallUpdate: () => void;
-    onUpdateAiSettings: (next: AiSettings) => void;
-    onUpdateAiKeyStatus: (next: AiKeyStatus) => void;
-    onUpdateVoiceSettings: (next: VoiceSettings) => void;
     onToggleAutostart: (enabled: boolean) => void;
     onEnableBiometric: (password: string) => Promise<boolean>;
     onDisableBiometric: () => void;
@@ -59,9 +49,6 @@
     pendingRecoveryKey,
     busy,
     error,
-    aiSettings,
-    aiKeyStatus,
-    voiceSettings,
     biometricAvailable,
     biometricLabel,
     isDesktop,
@@ -74,9 +61,6 @@
     updateError,
     onCheckForUpdate,
     onInstallUpdate,
-    onUpdateAiSettings,
-    onUpdateAiKeyStatus,
-    onUpdateVoiceSettings,
     onToggleAutostart,
     onEnableBiometric,
     onDisableBiometric,
@@ -92,7 +76,6 @@
     onClearError
   }: Props = $props();
 
-  let mainSection = $state<'account' | 'voice' | 'ai'>('account');
   let tab = $state<'login' | 'register' | 'local'>('login');
   let apiBaseUrl = $state('');
   let showServerSettings = $state(false);
@@ -257,7 +240,7 @@
         {#if pendingRecoveryKey}
           Ulož si záložný kľúč
         {:else}
-          Nastavenia
+          Nastavenia &amp; E2EE
         {/if}
       </h2>
       {#if !pendingRecoveryKey}
@@ -265,49 +248,8 @@
       {/if}
     </div>
 
-    {#if !pendingRecoveryKey}
-      <div class="section-bar" role="tablist">
-        <button
-          type="button"
-          class="section-tab"
-          class:active={mainSection === 'account'}
-          onclick={() => (mainSection = 'account')}
-        >
-          E2EE &amp; Sync
-        </button>
-        <button
-          type="button"
-          class="section-tab"
-          class:active={mainSection === 'voice'}
-          onclick={() => (mainSection = 'voice')}
-        >
-          Hlas
-        </button>
-        <button
-          type="button"
-          class="section-tab"
-          class:active={mainSection === 'ai'}
-          onclick={() => (mainSection = 'ai')}
-        >
-          AI doplnok
-        </button>
-      </div>
-    {/if}
-
     <div class="modal-body">
-      {#if !pendingRecoveryKey && mainSection === 'ai'}
-        <AiSettingsSection
-          settings={aiSettings}
-          keyStatus={aiKeyStatus}
-          onUpdateSettings={onUpdateAiSettings}
-          onUpdateKeyStatus={onUpdateAiKeyStatus}
-        />
-      {:else if !pendingRecoveryKey && mainSection === 'voice'}
-        <VoiceSettingsSection
-          settings={voiceSettings}
-          onUpdateSettings={onUpdateVoiceSettings}
-        />
-      {:else if pendingRecoveryKey}
+      {#if pendingRecoveryKey}
         <div class="recovery-box">
           <div class="disconnected-banner">
           ● Nepripojené k serveru – poznámky sa zatiaľ ukladajú iba v tomto zariadení.
@@ -789,7 +731,7 @@
         {/if}
       {/if}
 
-      {#if !pendingRecoveryKey && mainSection === 'account' && isDesktop}
+      {#if !pendingRecoveryKey && isDesktop}
         <label class="autostart-row">
           <div class="autostart-text">
             <span class="autostart-title">Spúšťať pri štarte Windowsu</span>
@@ -803,7 +745,7 @@
         </label>
       {/if}
 
-      {#if !pendingRecoveryKey && mainSection === 'account'}
+      {#if !pendingRecoveryKey}
         <div class="update-card">
           <div class="update-head">
             <div class="autostart-text">
@@ -914,32 +856,6 @@
   .close-x:hover {
     background: var(--bg-hover);
     color: var(--text-primary);
-  }
-
-  .section-bar {
-    display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
-    border-bottom: 1px solid var(--border);
-    background: var(--bg-app);
-    flex-shrink: 0;
-  }
-
-  .section-tab {
-    padding: 8px 10px;
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--text-muted);
-    border-bottom: 2px solid transparent;
-  }
-
-  .section-tab:hover {
-    color: var(--text-primary);
-  }
-
-  .section-tab.active {
-    color: var(--accent-text);
-    border-bottom-color: var(--accent);
-    background: var(--bg-surface);
   }
 
   .modal-body {

@@ -160,6 +160,12 @@ textarea {
   color: inherit;
 }
 
+/* Hide Edge/WebView2 built-in password reveal eye so we never show two eyes */
+input[type='password']::-ms-reveal,
+input[type='password']::-ms-clear {
+  display: none;
+}
+
 button {
   background: none;
   border: none;
@@ -184,17 +190,13 @@ button {
 
   .search-input,
   .field input,
-  .text-input,
-  .ai-custom-input,
-  .chat-input {
+  .text-input {
     font-size: 16px !important;
   }
 
   .tag-pill,
   .mode-tab,
-  .fmt-btn,
-  .ai-chip,
-  .scope-pill {
+  .fmt-btn {
     min-height: 36px;
     padding-left: 11px !important;
     padding-right: 11px !important;
@@ -443,7 +445,6 @@ textarea:focus-visible {
   .editor-head,
   .tags-row,
   .toolbar,
-  .ai-bar,
   .editor-body,
   .attachments-tray,
   .status-bar,

@@ -15,11 +15,8 @@
     vaultMode: VaultMeta['mode'];
     syncStatus: SyncStatus;
     dirtyCount: number;
-    aiActive: boolean;
-    aiChatOpen: boolean;
     onBack: () => void;
     onNewNote: () => void;
-    onToggleAiChat: () => void;
     onOpenAccount: () => void;
     onSyncNow: () => void;
     onLock: () => void;
@@ -44,11 +41,8 @@
     vaultMode,
     syncStatus,
     dirtyCount,
-    aiActive,
-    aiChatOpen,
     onBack,
     onNewNote,
-    onToggleAiChat,
     onOpenAccount,
     onSyncNow,
     onLock,
@@ -155,18 +149,6 @@
           <path d="M12 5v14M5 12h14" />
         </svg>
       </button>
-
-      {#if aiActive}
-        <button
-          class="icon-btn ai-btn"
-          class:active={aiChatOpen}
-          onclick={onToggleAiChat}
-          title="AI chat nad poznámkami"
-          aria-label="AI chat"
-        >
-          ✦
-        </button>
-      {/if}
 
       {#if vaultMode === 'synced'}
         <button
@@ -456,12 +438,6 @@
   .primary-btn:hover {
     background: var(--accent-hover);
     color: #ffffff;
-  }
-
-  .ai-btn {
-    font-size: 18px;
-    font-weight: 700;
-    color: var(--accent-text);
   }
 
   .menu-wrap {
