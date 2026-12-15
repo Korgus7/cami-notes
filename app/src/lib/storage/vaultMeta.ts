@@ -15,6 +15,7 @@ export function getDefaultVaultMeta(): VaultMeta {
     recoveryWrappedMkCt: null,
     recoveryWrappedMkIv: null,
     biometricWrappedMk: null,
+    deviceWrappedMk: null,
     lastSyncAt: 0,
     lastSyncSuccessAt: null
   };
@@ -45,6 +46,8 @@ export function loadVaultMeta(): VaultMeta {
         typeof parsed.recoveryWrappedMkIv === 'string' ? parsed.recoveryWrappedMkIv : null,
       biometricWrappedMk:
         typeof parsed.biometricWrappedMk === 'string' ? parsed.biometricWrappedMk : null,
+      deviceWrappedMk:
+        typeof parsed.deviceWrappedMk === 'string' ? parsed.deviceWrappedMk : null,
       lastSyncAt: typeof parsed.lastSyncAt === 'number' ? parsed.lastSyncAt : 0,
       lastSyncSuccessAt:
         typeof parsed.lastSyncSuccessAt === 'number' ? parsed.lastSyncSuccessAt : null

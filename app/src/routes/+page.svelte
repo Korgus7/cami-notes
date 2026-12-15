@@ -56,6 +56,7 @@
     unwrapMasterKeyWithBiometric,
     wrapMasterKeyWithBiometric
   } from '$lib/tauri/biometric';
+  import { unwrapMasterKeyWithDevice, wrapMasterKeyWithDevice } from '$lib/tauri/deviceKey';
   import {
     applyUpdate,
     checkForUpdate,
@@ -413,6 +414,7 @@
       recoveryWrappedMkCt: wrapped.ciphertext,
       recoveryWrappedMkIv: wrapped.iv,
       biometricWrappedMk,
+      deviceWrappedMk: null,
       lastSyncAt: params.resetLastSync ? 0 : vaultMeta.lastSyncAt,
       lastSyncSuccessAt: params.resetLastSync ? null : vaultMeta.lastSyncSuccessAt
     };
@@ -534,7 +536,11 @@
     }
   }
 
-  async function handleUnlockPassword(password: string, enrollBiometric = false) {
+  async function handleUnlockPassword(
+    password: string,
+    enrollBiometric = false,
+    rememberDevice = false
+  ) {
     if (!vaultMeta.kdfSalt || !vaultMeta.verifierCt || !vaultMeta.verifierIv) {
       unlockError = 'Metadáta trezoru sú poškodené.';
       return;
@@ -560,6 +566,16 @@
           // User cancelled biometric enrollment; continue with unlocked vault
         }
       }
+
+      let deviceWrappedMk: string | null = null;
+      if (rememberDevice) {
+        try {
+          deviceWrappedMk = await wrapMasterKeyWithDevice(mkBytes);
+        } catch (err) {
+          console.error('Automatic unlock could not be enabled:', err);
+        }
+      }
+      updateVaultMeta({ ...vaultMeta, deviceWrappedMk });
       mkBytes.fill(0);
 
       masterKey = key;
@@ -574,6 +590,28 @@
       unlockError = 'Nepodarilo sa odomknúť trezor.';
     } finally {
       authBusy = false;
+    }
+  }
+
+  /** Silent unlock at app start using the DPAPI-protected key; falls back to the password screen. */
+  async function handleUnlockDevice() {
+    if (!vaultMeta.deviceWrappedMk || !vaultMeta.verifierCt || !vaultMeta.verifierIv) return;
+    try {
+      const key = await unwrapMasterKeyWithDevice(vaultMeta.deviceWrappedMk);
+      if (!(await verifyMasterKey(key, vaultMeta.verifierCt, vaultMeta.verifierIv))) {
+        updateVaultMeta({ ...vaultMeta, deviceWrappedMk: null });
+        return;
+      }
+      const { notes: loadedNotes } = await loadDecryptedNotes(key);
+      masterKey = key;
+      notes = loadedNotes;
+      pickInitialNote(loadedNotes);
+
+      if (vaultMeta.mode === 'synced') {
+        void triggerSync({ forceFullPull: true, silent: false });
+      }
+    } catch (err) {
+      console.error('Automatic unlock failed:', err);
     }
   }
 
@@ -710,6 +748,8 @@
       clearTimeout(syncDebounceTimer);
       syncDebounceTimer = null;
     }
+    // An explicit lock must require the password again, also after a restart
+    updateVaultMeta({ ...vaultMeta, deviceWrappedMk: null });
     masterKey = null;
     notes = [];
     selectedNoteId = null;
@@ -1155,6 +1195,7 @@
   async function handleToggleAutostart(enabled: boolean) {
     try {
       autostartEnabled = await setAutostart(enabled);
+      prefs = { ...prefs, autostart: autostartEnabled };
     } catch (err) {
       authError = err instanceof Error ? err.message : String(err);
     }
@@ -1424,6 +1465,8 @@
         const loaded = await seedWelcomeNoteIfEmpty();
         notes = loaded;
         pickInitialNote(loaded);
+      } else {
+        await handleUnlockDevice();
       }
       loading = false;
 
@@ -1446,6 +1489,14 @@
       }
 
       if (state.isDesktop) {
+        // Installer updates delete the registry entry, so restore it unless the user turned it off.
+        // Rewriting it also refreshes the exe path.
+        if (!import.meta.env.DEV && prefs.autostart !== false) {
+          await handleToggleAutostart(true);
+        }
+        if (state.collapsed && !isLocked) {
+          await handleCollapseToTabs();
+        }
         if (prefs.edge !== state.edge) {
           const docked = await dockWindow(prefs.edge);
           if (docked) panelState = docked;
@@ -1621,7 +1672,8 @@
       error={unlockError}
       {biometricAvailable}
       {biometricLabel}
-      onUnlockPassword={(pw, enroll) => void handleUnlockPassword(pw, enroll)}
+      canRememberDevice={panelState.isDesktop}
+      onUnlockPassword={(pw, enroll, remember) => void handleUnlockPassword(pw, enroll, remember)}
       onUnlockRecovery={(rk) => void handleUnlockRecovery(rk)}
       onUnlockBiometric={() => void handleUnlockBiometric()}
       onResetVault={() => void handleResetOrLogout()}
@@ -1728,6 +1780,7 @@
       onCheckForUpdate={() => void handleCheckForUpdate(false)}
       onInstallUpdate={() => void handleInstallUpdate()}
       onToggleAutostart={(v) => void handleToggleAutostart(v)}
+      onForgetDevice={() => updateVaultMeta({ ...vaultMeta, deviceWrappedMk: null })}
       onEnableBiometric={(pw) => handleEnableBiometric(pw)}
       onDisableBiometric={handleDisableBiometric}
       onClose={() => (showAccountModal = false)}

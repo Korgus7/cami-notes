@@ -12,7 +12,8 @@ const DEFAULT_PREFS: AppPrefs = {
   alwaysOnTop: false,
   editorMode: 'write',
   lastSelectedNoteId: null,
-  fontSize: DEFAULT_FONT_SIZE
+  fontSize: DEFAULT_FONT_SIZE,
+  autostart: null
 };
 
 export function clampFontSize(value: unknown): number {
@@ -41,7 +42,8 @@ export function loadPrefs(): AppPrefs {
       lastSelectedNoteId: typeof parsed.lastSelectedNoteId === 'string'
         ? parsed.lastSelectedNoteId
         : null,
-      fontSize: clampFontSize(parsed.fontSize)
+      fontSize: clampFontSize(parsed.fontSize),
+      autostart: typeof parsed.autostart === 'boolean' ? parsed.autostart : null
     };
   } catch {
     return { ...DEFAULT_PREFS };

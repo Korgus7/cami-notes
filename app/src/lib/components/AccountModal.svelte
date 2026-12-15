@@ -23,6 +23,7 @@
     onCheckForUpdate: () => void;
     onInstallUpdate: () => void;
     onToggleAutostart: (enabled: boolean) => void;
+    onForgetDevice: () => void;
     onEnableBiometric: (password: string) => Promise<boolean>;
     onDisableBiometric: () => void;
     onClose: () => void;
@@ -62,6 +63,7 @@
     onCheckForUpdate,
     onInstallUpdate,
     onToggleAutostart,
+    onForgetDevice,
     onEnableBiometric,
     onDisableBiometric,
     onClose,
@@ -743,6 +745,15 @@
             onchange={(e) => onToggleAutostart(e.currentTarget.checked)}
           />
         </label>
+        {#if vaultMeta.deviceWrappedMk}
+          <label class="autostart-row">
+            <div class="autostart-text">
+              <span class="autostart-title">Odomykať automaticky</span>
+              <span class="autostart-sub">Bez hesla, len v tvojom účte Windows na tomto počítači</span>
+            </div>
+            <input type="checkbox" checked onchange={onForgetDevice} />
+          </label>
+        {/if}
       {/if}
 
       {#if !pendingRecoveryKey}

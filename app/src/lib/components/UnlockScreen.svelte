@@ -7,7 +7,12 @@
     error: string | null;
     biometricAvailable: boolean;
     biometricLabel: string;
-    onUnlockPassword: (password: string, enrollBiometric: boolean) => void;
+    canRememberDevice: boolean;
+    onUnlockPassword: (
+      password: string,
+      enrollBiometric: boolean,
+      rememberDevice: boolean
+    ) => void;
     onUnlockRecovery: (recoveryKey: string) => void;
     onUnlockBiometric: () => void;
     onResetVault: () => void;
@@ -19,6 +24,7 @@
     error,
     biometricAvailable,
     biometricLabel,
+    canRememberDevice,
     onUnlockPassword,
     onUnlockRecovery,
     onUnlockBiometric,
@@ -30,6 +36,7 @@
   let showPassword = $state(false);
   let recoveryKey = $state('');
   let enrollBiometric = $state(true);
+  let rememberDevice = $state(true);
   let confirmReset = $state(false);
 
   const hasRecovery = $derived(
@@ -44,7 +51,11 @@
     if (busy) return;
     if (method === 'password') {
       if (!password) return;
-      onUnlockPassword(password, biometricAvailable && !vaultMeta.biometricWrappedMk && enrollBiometric);
+      onUnlockPassword(
+        password,
+        biometricAvailable && !vaultMeta.biometricWrappedMk && enrollBiometric,
+        canRememberDevice && rememberDevice
+      );
     } else {
       if (!recoveryKey.trim()) return;
       onUnlockRecovery(recoveryKey.trim());
@@ -156,6 +167,13 @@
           <label class="bio-opt">
             <input type="checkbox" bind:checked={enrollBiometric} />
             <span>Zapnúť odomykanie ({biometricLabel})</span>
+          </label>
+        {/if}
+
+        {#if canRememberDevice}
+          <label class="bio-opt">
+            <input type="checkbox" bind:checked={rememberDevice} />
+            <span>Na tomto počítači odomykať automaticky</span>
           </label>
         {/if}
       {:else}

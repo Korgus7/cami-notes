@@ -80,6 +80,8 @@ export interface VaultMeta {
   recoveryWrappedMkIv: string | null;
   /** Android Keystore biometric-cipher encrypted Master Key blob (mobile opt-in) */
   biometricWrappedMk: string | null;
+  /** Windows DPAPI encrypted Master Key blob (automatic unlock on this computer, opt-in) */
+  deviceWrappedMk: string | null;
   lastSyncAt: number;
   lastSyncSuccessAt: number | null;
 }
@@ -107,4 +109,6 @@ export interface AppPrefs {
   editorMode: EditorViewMode;
   lastSelectedNoteId: string | null;
   fontSize: number;
+  /** Desired autostart state; null = never decided (installer updates wipe the registry entry) */
+  autostart: boolean | null;
 }
