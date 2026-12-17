@@ -100,3 +100,12 @@ export async function listenPanelShown(handler: () => void): Promise<UnlistenFn>
   if (!runningInTauri()) return () => {};
   return listen('panel-shown', () => handler());
 }
+
+/**
+ * Starts a native drag of an attachment out of the app (Windows desktop).
+ * Resolves `true` when dropped, `false` when cancelled or unsupported.
+ */
+export async function startAttachmentDrag(name: string, dataUrl: string): Promise<boolean> {
+  if (!runningInTauri()) return false;
+  return invoke<boolean>('start_attachment_drag', { name, data: dataUrl });
+}

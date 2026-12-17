@@ -1,4 +1,5 @@
 mod device_key;
+mod file_drag;
 mod updater;
 
 use serde::{Deserialize, Serialize};
@@ -720,6 +721,7 @@ pub fn run() {
             set_autostart,
             device_key::protect_device_key,
             device_key::unprotect_device_key,
+            file_drag::start_attachment_drag,
             updater::get_app_version,
             updater::check_for_update,
             updater::install_windows_update

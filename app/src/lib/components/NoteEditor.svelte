@@ -24,7 +24,7 @@
     playReminderChime,
     toDatetimeLocalValue
   } from '$lib/utils/reminders';
-  import { openExternalUrl } from '$lib/tauri/panel';
+  import { openExternalUrl, runningInTauri, startAttachmentDrag } from '$lib/tauri/panel';
   import { MAX_FONT_SIZE, MIN_FONT_SIZE } from '$lib/storage/prefs';
   import ColorPickerModal from '$lib/components/ColorPickerModal.svelte';
 
@@ -81,6 +81,10 @@
   let attachBusy = $state(false);
   let attachError = $state<string | null>(null);
   let dragActive = $state(false);
+  /** True while one of our own attachments is being dragged out of the app. */
+  let draggingOut = false;
+  const canDragOut =
+    typeof navigator !== 'undefined' && !/Android|iPhone|iPad/i.test(navigator.userAgent);
   let lightboxAttachment = $state<NoteAttachment | null>(null);
   let showReminderPicker = $state(false);
   let showFormatBar = $state(false);
@@ -638,26 +642,72 @@
     window.print();
   }
 
+  function dragHasFiles(e: DragEvent): boolean {
+    return Boolean(e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files'));
+  }
+
+  function handleDragEnter(e: DragEvent) {
+    if (note.deleted || draggingOut || !dragHasFiles(e)) return;
+    e.preventDefault();
+    dragActive = true;
+  }
+
   function handleDragOver(e: DragEvent) {
-    if (note.deleted) return;
-    if (e.dataTransfer?.types.includes('Files')) {
-      e.preventDefault();
-      dragActive = true;
+    if (!dragHasFiles(e)) return;
+    // Always cancel the default so WebView2 never navigates to the dropped file.
+    e.preventDefault();
+    if (note.deleted || draggingOut) {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+      return;
     }
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    dragActive = true;
   }
 
   function handleDragLeave(e: DragEvent) {
-    if (e.currentTarget === e.target) {
+    const pane = e.currentTarget as HTMLElement;
+    const next = e.relatedTarget as Node | null;
+    if (!next || !pane.contains(next)) {
       dragActive = false;
     }
   }
 
   function handleDrop(e: DragEvent) {
     dragActive = false;
-    if (note.deleted) return;
-    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+    if (!dragHasFiles(e)) return;
+    e.preventDefault();
+    if (note.deleted || draggingOut) return;
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) {
+      void addFiles(Array.from(files));
+    }
+  }
+
+  async function handleAttachmentDragStart(e: DragEvent, att: NoteAttachment) {
+    if (!canDragOut) {
       e.preventDefault();
-      void addFiles(e.dataTransfer.files);
+      return;
+    }
+    if (!runningInTauri()) {
+      // Plain Chromium browser: let it save the file via DownloadURL.
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'copy';
+        e.dataTransfer.setData('DownloadURL', `${att.mimeType}:${att.name}:${att.dataUrl}`);
+        e.dataTransfer.setData('text/uri-list', att.dataUrl);
+      }
+      return;
+    }
+    // In the desktop app hand the drag to Windows with a real temporary file.
+    e.preventDefault();
+    if (draggingOut) return;
+    draggingOut = true;
+    try {
+      await startAttachmentDrag(att.name, att.dataUrl);
+    } catch (err) {
+      attachError = `Súbor sa nepodarilo vytiahnuť: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      draggingOut = false;
+      dragActive = false;
     }
   }
 
@@ -785,6 +835,7 @@
   class:has-tint={Boolean(customNoteStyle)}
   class:drag-over={dragActive}
   style={customNoteStyle}
+  ondragenter={handleDragEnter}
   ondragover={handleDragOver}
   ondragleave={handleDragLeave}
   ondrop={handleDrop}
@@ -1213,6 +1264,8 @@
           <button
             type="button"
             class="voice-note-play"
+            draggable={canDragOut}
+            ondragstart={(e) => handleAttachmentDragStart(e, audio)}
             onclick={() => handleTogglePlayAudio(audio)}
             title={isPlaying ? 'Zastaviť prehrávanie' : 'Prehrať hlasovú poznámku'}
           >
@@ -1310,10 +1363,12 @@
               <button
                 type="button"
                 class="photo-thumb-btn"
+                draggable={canDragOut}
+                ondragstart={(e) => handleAttachmentDragStart(e, img)}
                 onclick={() => (lightboxAttachment = img)}
-                title="{img.name} ({formatFileSize(img.size)}) – klikni pre zväčšenie"
+                title="{img.name} ({formatFileSize(img.size)}) – klikni pre zväčšenie, potiahni von pre uloženie"
               >
-                <img src={img.dataUrl} alt={img.name} class="photo-thumb" loading="lazy" />
+                <img src={img.dataUrl} alt={img.name} class="photo-thumb" loading="lazy" draggable="false" />
               </button>
               {#if !note.deleted}
                 <button
@@ -1337,8 +1392,10 @@
               <button
                 type="button"
                 class="file-download"
+                draggable={canDragOut}
+                ondragstart={(e) => handleAttachmentDragStart(e, file)}
                 onclick={() => downloadAttachment(file)}
-                title="Stiahnuť {file.name}"
+                title="Stiahnuť {file.name} (alebo potiahni von)"
               >
                 <span class="file-icon" aria-hidden="true">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1404,7 +1461,13 @@
           </div>
         </div>
         <div class="lightbox-img-wrap">
-          <img src={lightboxAttachment.dataUrl} alt={lightboxAttachment.name} class="lightbox-img" />
+          <img
+            src={lightboxAttachment.dataUrl}
+            alt={lightboxAttachment.name}
+            class="lightbox-img"
+            draggable={canDragOut}
+            ondragstart={(e) => lightboxAttachment && handleAttachmentDragStart(e, lightboxAttachment)}
+          />
         </div>
       </div>
     </div>

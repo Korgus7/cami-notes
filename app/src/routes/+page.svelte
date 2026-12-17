@@ -1545,9 +1545,25 @@
       clearAndroidActionTimers();
     };
   });
+  /**
+   * Files dropped outside the note editor must not make the webview navigate
+   * to (open) the file. The editor handles its own drops and calls
+   * preventDefault first, so only stray drops reach this.
+   */
+  function blockStrayFileDrop(e: DragEvent) {
+    if (e.defaultPrevented) return;
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types).includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'none';
+  }
 </script>
 
-<svelte:window onkeydown={handleGlobalKeydown} oncontextmenu={handleContextMenu} />
+<svelte:window
+  onkeydown={handleGlobalKeydown}
+  oncontextmenu={handleContextMenu}
+  ondragover={blockStrayFileDrop}
+  ondrop={blockStrayFileDrop}
+/>
 
 {#if panelState.isDesktop && panelState.collapsed}
   <PeekingTabs
