@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { pushState } from '$app/navigation';
+  import { page } from '$app/state';
   import '../app.css';
   import type {
     AppPrefs,
@@ -230,6 +232,49 @@
 
   $effect(() => {
     document.documentElement.dataset.theme = resolvedTheme;
+  });
+
+  // Android: farba pásikov pod stavovým riadkom a navigačnou lištou podľa témy aplikácie
+  $effect(() => {
+    const theme = resolvedTheme;
+    const bridge = (
+      window as unknown as {
+        CamiSystemBars?: { setColors: (top: string, bottom: string, darkIcons: boolean) => void };
+      }
+    ).CamiSystemBars;
+    if (!bridge) return;
+    requestAnimationFrame(() => {
+      const css = getComputedStyle(document.documentElement);
+      const top = css.getPropertyValue('--bg-surface').trim();
+      const bottom = css.getPropertyValue('--bg-app').trim();
+      try {
+        bridge.setColors(top, bottom, theme === 'light');
+      } catch {
+        // natívny most nie je dostupný
+      }
+    });
+  });
+
+  // Android: systémové tlačidlo Späť v otvorenej poznámke vráti do zoznamu, nezavrie aplikáciu
+  let editorHistoryPushed = false;
+  const editorInHistory = $derived(
+    Boolean((page.state as { notesEditor?: boolean }).notesEditor)
+  );
+  $effect(() => {
+    const inHistory = editorInHistory;
+    const view = compactView;
+    if (panelState.isDesktop || isWide) return;
+    if (editorHistoryPushed && !inHistory) {
+      editorHistoryPushed = false;
+      if (view === 'editor') compactView = 'list';
+      return;
+    }
+    if (view === 'editor' && !inHistory) {
+      pushState('', { notesEditor: true });
+      editorHistoryPushed = true;
+    } else if (view === 'list' && inHistory) {
+      history.back();
+    }
   });
 
   $effect(() => {
@@ -1337,6 +1382,20 @@
     };
     window.addEventListener('resize', onResize);
 
+    // Pevné obaly (html, body, shell, workspace, editor) sa nesmú posunúť.
+    // Android WebView ich pri písaní posunie hore, aby bol kurzor nad klávesnicou,
+    // a horné riadky poznámky potom ostanú schované pod stavovým riadkom.
+    const lockedScrollSelector =
+      'html, body, .app-shell, .workspace, .sidebar-slot, .editor-slot, .editor-pane, .editor-body';
+    const onLockedScroll = (e: Event) => {
+      const target =
+        e.target === document ? document.scrollingElement : (e.target as Element | null);
+      if (!(target instanceof Element) || !target.matches(lockedScrollSelector)) return;
+      if (target.scrollTop !== 0) target.scrollTop = 0;
+      if (target.scrollLeft !== 0) target.scrollLeft = 0;
+    };
+    document.addEventListener('scroll', onLockedScroll, true);
+
     const onOnline = () => {
       if (vaultMeta.mode === 'synced' && masterKey) {
         void triggerSync({ silent: true });
@@ -1356,19 +1415,25 @@
       if (document.visibilityState === 'visible') {
         scheduleAndroidActionChecks();
       }
-      if (vaultMeta.mode !== 'synced' || !masterKey) return;
+      // Rozpísaný text uložiť hneď pri odchode z aplikácie (v každom režime),
+      // aby sa nestratil, keď Android aplikáciu v pozadí ukončí.
+      const isSynced = vaultMeta.mode === 'synced' && masterKey !== null;
+      if (document.visibilityState === 'hidden' && pendingSaveNote && !isLocked) {
+        const toFlush = pendingSaveNote;
+        pendingSaveNote = null;
+        if (saveTimer) {
+          clearTimeout(saveTimer);
+          saveTimer = null;
+        }
+        void persistNote({ ...toFlush, tags: [...toFlush.tags] }, masterKey).then(() => {
+          saveStatus = 'saved';
+          if (isSynced) void triggerSync({ silent: true });
+        });
+        return;
+      }
+      if (!isSynced) return;
       if (document.visibilityState === 'hidden') {
-        if (pendingSaveNote) {
-          const toFlush = pendingSaveNote;
-          pendingSaveNote = null;
-          if (saveTimer) {
-            clearTimeout(saveTimer);
-            saveTimer = null;
-          }
-          void persistNote({ ...toFlush, tags: [...toFlush.tags] }, masterKey).then(() =>
-            triggerSync({ silent: true })
-          );
-        } else if (dirtyCount > 0 && navigator.onLine) {
+        if (dirtyCount > 0 && navigator.onLine) {
           void triggerSync({ silent: true });
         }
       } else if (document.visibilityState === 'visible' && navigator.onLine) {
@@ -1528,6 +1593,7 @@
 
     return () => {
       window.removeEventListener('resize', onResize);
+      document.removeEventListener('scroll', onLockedScroll, true);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('focus', onWindowFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);

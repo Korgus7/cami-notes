@@ -3,13 +3,25 @@ package sk.cami.notes
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.drawable.Drawable
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.view.View
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -32,10 +44,85 @@ class MainActivity : TauriActivity() {
     private val shareExecutor = Executors.newSingleThreadExecutor()
   }
 
+  // Pozadie pásikov pod stavovým riadkom (hore) a navigačnou lištou (dole)
+  private val barsBackground = SystemBarsBackground()
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    applySystemBarInsets()
     handleIncomingIntent(intent)
+  }
+
+  // Edge-to-edge: WebView by inak kreslil pod stavový riadok a klávesnica by ho nezmenšila.
+  // Obsah odsadíme o stavový riadok, výrez displeja, navigačnú lištu a klávesnicu.
+  private fun applySystemBarInsets() {
+    val root = findViewById<View>(android.R.id.content) ?: return
+    root.background = barsBackground
+    ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+      val bars = insets.getInsets(
+        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+      )
+      val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+      view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+      barsBackground.topHeight = bars.top
+      barsBackground.invalidateSelf()
+      WindowInsetsCompat.CONSUMED
+    }
+    ViewCompat.requestApplyInsets(root)
+  }
+
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    webView.addJavascriptInterface(SystemBarsBridge(), "CamiSystemBars")
+  }
+
+  // Volá sa z aplikácie (window.CamiSystemBars.setColors) pri zmene svetlej/tmavej témy
+  inner class SystemBarsBridge {
+    @JavascriptInterface
+    fun setColors(top: String, bottom: String, darkIcons: Boolean) {
+      val topColor = try { Color.parseColor(top) } catch (_: Throwable) { return }
+      val bottomColor = try { Color.parseColor(bottom) } catch (_: Throwable) { return }
+      runOnUiThread {
+        barsBackground.topColor = topColor
+        barsBackground.bottomColor = bottomColor
+        barsBackground.invalidateSelf()
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+          isAppearanceLightStatusBars = darkIcons
+          isAppearanceLightNavigationBars = darkIcons
+        }
+      }
+    }
+  }
+
+  private class SystemBarsBackground : Drawable() {
+    var topColor = Color.TRANSPARENT
+    var bottomColor = Color.TRANSPARENT
+    var topHeight = 0
+    private val paint = Paint()
+
+    override fun draw(canvas: Canvas) {
+      val b = bounds
+      paint.color = bottomColor
+      canvas.drawRect(b, paint)
+      if (topHeight > 0) {
+        paint.color = topColor
+        canvas.drawRect(
+          b.left.toFloat(),
+          b.top.toFloat(),
+          b.right.toFloat(),
+          (b.top + topHeight).toFloat(),
+          paint
+        )
+      }
+    }
+
+    override fun setAlpha(alpha: Int) {}
+
+    override fun setColorFilter(colorFilter: ColorFilter?) {}
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
   }
 
   override fun onNewIntent(intent: Intent) {
