@@ -9,6 +9,15 @@ Jednoduchá, rýchla a bezpečná offline-first aplikácia na poznámky pre **Wi
 - **Voliteľný AI doplnok:** podpora vlastného API kľúča (**Gemini / Claude / OpenAI**) uloženého vo Windows Credential Manageri; ak je vypnutý alebo bez kľúča, všetky AI prvky sú v rozhraní skryté.
 - **Android:** responzívne dotykové UI, odomykanie odtlačkom prsta (`tauri-plugin-biometric` + Android Keystore).
 
+## Vlastný synchronizačný server
+V priečinku `server/` je PHP API na synchronizáciu (PHP 8.1+, MySQL / MariaDB). Poznámky sa šifrujú už v aplikácii, server ukladá len zašifrované dáta.
+
+1. Vo Webadmine / cPanel vytvor prázdnu databázu a jej používateľa.
+2. Nahraj obsah priečinka `server/` na hosting (napr. poddoména `notes.tvojadomena.sk`).
+3. Otvor `https://notes.tvojadomena.sk/install.php`, vyplň údaje k databáze a pozývací kód.
+4. Inštalácia vytvorí tabuľky aj `config.php` a druhýkrát sa už spustiť nedá. Súbor `install.php` potom zmaž.
+5. V aplikácii v okne **Účet** klikni na **Server:**, zadaj adresu servera a zaregistruj sa s pozývacím kódom.
+
 ## Lokálny vývoj (Windows)
 ```powershell
 cd app

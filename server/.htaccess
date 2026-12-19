@@ -1,0 +1,7 @@
+RewriteEngine On
+RewriteCond %{HTTP:Authorization} ^(.*)
+RewriteRule .* - [e=HTTP_AUTHORIZATION:%1]
+
+<FilesMatch "^(config|core)\.php$">
+    Require all denied
+</FilesMatch>
