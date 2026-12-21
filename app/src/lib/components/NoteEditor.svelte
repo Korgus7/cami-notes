@@ -13,6 +13,14 @@
     processFilesToAttachments
   } from '$lib/utils/attachments';
   import {
+    attachmentDataUrl,
+    attachmentLoadError,
+    attachmentSrc,
+    discardAttachmentFiles,
+    ensureAttachmentUrl,
+    resolveAttachmentUrl
+  } from '$lib/utils/attachmentFiles.svelte';
+  import {
     startVoiceNoteRecording,
     type AudioRecordingSession
   } from '$lib/utils/audioRecorder';
@@ -106,6 +114,20 @@
 
   const attachments = $derived(note.attachments ?? []);
   const audioAttachments = $derived(attachments.filter(isAudioAttachment));
+
+  // Files stored in chunks are decrypted (and downloaded if needed) for display
+  $effect(() => {
+    for (const att of attachments) {
+      if (isImageAttachment(att) && !isAudioAttachment(att)) ensureAttachmentUrl(att);
+    }
+  });
+
+  function startDownload(att: NoteAttachment) {
+    attachError = null;
+    downloadAttachment(att).catch((err) => {
+      attachError = `Súbor sa nepodarilo otvoriť: ${err instanceof Error ? err.message : String(err)}`;
+    });
+  }
   const imageAttachments = $derived(
     attachments.filter((a) => isImageAttachment(a) && !isAudioAttachment(a))
   );
@@ -163,7 +185,7 @@
     playDurationSec = 0;
   }
 
-  function handleTogglePlayAudio(att: NoteAttachment) {
+  async function handleTogglePlayAudio(att: NoteAttachment) {
     recError = null;
     if (playingAudioId === att.id) {
       stopAudioPlayback();
@@ -171,7 +193,14 @@
     }
 
     stopAudioPlayback();
-    const audio = new Audio(att.dataUrl);
+    let src: string;
+    try {
+      src = await resolveAttachmentUrl(att);
+    } catch (err) {
+      recError = `Hlasovú poznámku sa nepodarilo načítať: ${err instanceof Error ? err.message : String(err)}`;
+      return;
+    }
+    const audio = new Audio(src);
     activeAudioEl = audio;
     playingAudioId = att.id;
 
@@ -534,7 +563,9 @@
     if (lightboxAttachment?.id === id) {
       lightboxAttachment = null;
     }
+    const removed = attachments.filter((a) => a.id === id);
     onUpdateAttachments(attachments.filter((a) => a.id !== id));
+    void discardAttachmentFiles(removed);
   }
 
   function handleFileInputChange(e: Event) {
@@ -690,10 +721,11 @@
     }
     if (!runningInTauri()) {
       // Plain Chromium browser: let it save the file via DownloadURL.
-      if (e.dataTransfer) {
+      const src = attachmentSrc(att);
+      if (e.dataTransfer && src) {
         e.dataTransfer.effectAllowed = 'copy';
-        e.dataTransfer.setData('DownloadURL', `${att.mimeType}:${att.name}:${att.dataUrl}`);
-        e.dataTransfer.setData('text/uri-list', att.dataUrl);
+        e.dataTransfer.setData('DownloadURL', `${att.mimeType}:${att.name}:${src}`);
+        e.dataTransfer.setData('text/uri-list', src);
       }
       return;
     }
@@ -702,7 +734,7 @@
     if (draggingOut) return;
     draggingOut = true;
     try {
-      await startAttachmentDrag(att.name, att.dataUrl);
+      await startAttachmentDrag(att.name, await attachmentDataUrl(att));
     } catch (err) {
       attachError = `Súbor sa nepodarilo vytiahnuť: ${err instanceof Error ? err.message : String(err)}`;
     } finally {
@@ -1368,7 +1400,13 @@
                 onclick={() => (lightboxAttachment = img)}
                 title="{img.name} ({formatFileSize(img.size)}) – klikni pre zväčšenie, potiahni von pre uloženie"
               >
-                <img src={img.dataUrl} alt={img.name} class="photo-thumb" loading="lazy" draggable="false" />
+                {#if attachmentSrc(img)}
+                  <img src={attachmentSrc(img)} alt={img.name} class="photo-thumb" loading="lazy" draggable="false" />
+                {:else}
+                  <span class="photo-thumb photo-loading" title={attachmentLoadError(img) ?? 'Načítavam…'}>
+                    {attachmentLoadError(img) ? '!' : '…'}
+                  </span>
+                {/if}
               </button>
               {#if !note.deleted}
                 <button
@@ -1394,7 +1432,7 @@
                 class="file-download"
                 draggable={canDragOut}
                 ondragstart={(e) => handleAttachmentDragStart(e, file)}
-                onclick={() => downloadAttachment(file)}
+                onclick={() => startDownload(file)}
                 title="Stiahnuť {file.name} (alebo potiahni von)"
               >
                 <span class="file-icon" aria-hidden="true">
@@ -1447,7 +1485,7 @@
             <button
               type="button"
               class="ai-res-btn primary"
-              onclick={() => lightboxAttachment && downloadAttachment(lightboxAttachment)}
+              onclick={() => lightboxAttachment && startDownload(lightboxAttachment)}
             >
               Stiahnuť
             </button>
@@ -1462,7 +1500,7 @@
         </div>
         <div class="lightbox-img-wrap">
           <img
-            src={lightboxAttachment.dataUrl}
+            src={attachmentSrc(lightboxAttachment) ?? undefined}
             alt={lightboxAttachment.name}
             class="lightbox-img"
             draggable={canDragOut}
@@ -1487,7 +1525,9 @@
     {#if imageAttachments.length > 0}
       <div class="print-photos">
         {#each imageAttachments as img (img.id)}
-          <img src={img.dataUrl} alt={img.name} class="print-photo" />
+          {#if attachmentSrc(img)}
+            <img src={attachmentSrc(img)} alt={img.name} class="print-photo" />
+          {/if}
         {/each}
       </div>
     {/if}
@@ -1557,6 +1597,14 @@
     pointer-events: none;
     z-index: 20;
     backdrop-filter: blur(2px);
+  }
+
+  .photo-thumb.photo-loading {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    background: var(--bg-hover, rgba(127, 127, 127, 0.12));
   }
 
   .attachments-tray {

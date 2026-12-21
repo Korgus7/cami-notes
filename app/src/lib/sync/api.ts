@@ -196,3 +196,87 @@ export async function apiSyncPush(
     server_time: Number(raw.server_time ?? Date.now())
   };
 }
+
+// ============================================================
+// Attachment chunks (blob.php)
+// ============================================================
+
+async function requestRaw(url: string, init: RequestInit): Promise<Response> {
+  let response: Response;
+  try {
+    response = await fetch(url, init);
+  } catch {
+    throw new ApiError('Server nie je dostupný (offline režim)', {
+      status: 0,
+      isNetworkError: true
+    });
+  }
+  if (!response.ok) {
+    const rawText = await response.text().catch(() => '');
+    let msg = '';
+    try {
+      const data = JSON.parse(rawText);
+      if (data && typeof data.error === 'string') msg = data.error;
+    } catch {
+      // not JSON
+    }
+    if (!msg && response.status === 404 && !rawText.includes('{')) {
+      msg = 'Server nepozná prílohy (chýba blob.php) – aktualizuj server.';
+    }
+    throw new ApiError(msg || `Chyba servera pri prílohe (HTTP ${response.status})`, {
+      status: response.status
+    });
+  }
+  return response;
+}
+
+export async function apiBlobUpload(
+  baseUrl: string,
+  token: string,
+  blobId: string,
+  idx: number,
+  total: number,
+  data: ArrayBuffer
+): Promise<void> {
+  const url =
+    `${normalizeBaseUrl(baseUrl)}/blob.php?id=${encodeURIComponent(blobId)}` +
+    `&idx=${idx}&total=${total}`;
+  await requestRaw(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      Authorization: `Bearer ${token}`
+    },
+    body: data
+  });
+}
+
+export async function apiBlobDownload(
+  baseUrl: string,
+  token: string,
+  blobId: string,
+  idx: number
+): Promise<ArrayBuffer> {
+  const url = `${normalizeBaseUrl(baseUrl)}/blob.php?id=${encodeURIComponent(blobId)}&idx=${idx}`;
+  const res = await requestRaw(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  return res.arrayBuffer();
+}
+
+export async function apiBlobDelete(
+  baseUrl: string,
+  token: string,
+  blobIds: string[]
+): Promise<void> {
+  const url = `${normalizeBaseUrl(baseUrl)}/blob.php?action=delete`;
+  await requestJson<{ ok?: boolean }>(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`
+    },
+    body: JSON.stringify({ ids: blobIds })
+  });
+}

@@ -36,6 +36,17 @@ $schema = [
         KEY idx_notes_user_updated (user_id, updated_at),
         CONSTRAINT fk_notes_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+    "CREATE TABLE IF NOT EXISTS blob_chunks (
+        user_id INT UNSIGNED NOT NULL,
+        blob_id VARCHAR(64) NOT NULL,
+        idx SMALLINT UNSIGNED NOT NULL,
+        total SMALLINT UNSIGNED NOT NULL,
+        data LONGBLOB NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (user_id, blob_id, idx),
+        CONSTRAINT fk_blob_chunks_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 ];
 
 function h(string $s): string

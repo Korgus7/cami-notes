@@ -67,6 +67,13 @@
     type UpdateCheckResult
   } from '$lib/tauri/updater';
   import { takePendingAndroidActions } from '$lib/tauri/androidActions';
+  import { attachmentFromDataUrl } from '$lib/utils/attachments';
+  import {
+    clearAttachmentUrlCache,
+    discardAttachmentFiles,
+    setAttachmentContext
+  } from '$lib/utils/attachmentFiles.svelte';
+  import { clearBlobStore, deleteBlobLocal, reencryptAllBlobs } from '$lib/storage/blobStore';
   import TopBar from '$lib/components/TopBar.svelte';
   import NotesList from '$lib/components/NotesList.svelte';
   import NoteEditor from '$lib/components/NoteEditor.svelte';
@@ -234,6 +241,11 @@
     document.documentElement.dataset.theme = resolvedTheme;
   });
 
+  // Key and account used to encrypt, upload and download attachment files
+  $effect(() => {
+    setAttachmentContext(masterKey, vaultMeta);
+  });
+
   // Android: farba pásikov pod stavovým riadkom a navigačnou lištou podľa témy aplikácie
   $effect(() => {
     const theme = resolvedTheme;
@@ -346,6 +358,13 @@
           const current = byId.get(remoteNote.id);
           if (!current || remoteNote.updated_at >= current.updated_at) {
             byId.set(remoteNote.id, remoteNote);
+            // Attachments removed on another device: drop their local file copies
+            if (current?.attachments?.length) {
+              const keep = new Set((remoteNote.attachments ?? []).map((a) => a.blobId));
+              for (const a of current.attachments) {
+                if (a.blobId && !keep.has(a.blobId)) void deleteBlobLocal(a.blobId).catch(() => {});
+              }
+            }
           }
         }
 
@@ -375,6 +394,8 @@
           state: 'error',
           message: `Nepodarilo sa dešifrovať ${result.decryptFailedCount} pozn.`
         };
+      } else if (result.blobError) {
+        syncStatus = { state: 'error', message: `Prílohy: ${result.blobError}` };
       } else {
         syncStatus = {
           state: 'synced',
@@ -439,6 +460,15 @@
 
     // Migrate any Phase 1 plaintext notes into encrypted IndexedDB
     await migratePlainNotesToEncrypted(key);
+    // Attachment files: encrypt with the new key (and queue them for upload)
+    // (skipped when signing in again with the same password = same key)
+    const sameKey =
+      vaultMeta.mode !== 'none' &&
+      Boolean(vaultMeta.verifierCt && vaultMeta.verifierIv) &&
+      (await verifyMasterKey(key, vaultMeta.verifierCt as string, vaultMeta.verifierIv as string));
+    if (!sameKey) {
+      await reencryptAllBlobs(vaultMeta.mode === 'none' ? null : masterKey, key);
+    }
 
     // If upgrading from local E2EE (different key), re-encrypt current in-memory notes with new key
     if (vaultMeta.mode === 'local' && notes.length > 0) {
@@ -796,6 +826,7 @@
     // An explicit lock must require the password again, also after a restart
     updateVaultMeta({ ...vaultMeta, deviceWrappedMk: null });
     masterKey = null;
+    clearAttachmentUrlCache();
     notes = [];
     selectedNoteId = null;
     searchQuery = '';
@@ -807,6 +838,8 @@
     await handleLockVault();
     await clearEncryptedStore();
     await clearPlainNotesStore();
+    await clearBlobStore();
+    clearAttachmentUrlCache();
     vaultMeta = clearVaultMeta();
     syncStatus = { state: 'idle', message: 'Lokálny režim' };
     const seeded = await seedWelcomeNoteIfEmpty();
@@ -883,16 +916,21 @@
           const created = await handleNewNote();
           autoRecordNoteId = created.id;
         } else if (action.kind === 'share') {
-          const sharedAttachments: NoteAttachment[] = (action.images ?? [])
-            .filter((img) => img && typeof img.dataUrl === 'string' && img.dataUrl.length > 0)
-            .map((img) => ({
-              id: generateUuid(),
-              name: img.name || 'fotka.jpg',
-              mimeType: img.mimeType || 'image/jpeg',
-              size: typeof img.size === 'number' ? img.size : 0,
-              dataUrl: img.dataUrl,
-              created_at: action.createdAt || Date.now()
-            }));
+          const sharedAttachments: NoteAttachment[] = [];
+          for (const img of action.images ?? []) {
+            if (!img || typeof img.dataUrl !== 'string' || img.dataUrl.length === 0) continue;
+            try {
+              sharedAttachments.push(
+                await attachmentFromDataUrl(
+                  img.dataUrl,
+                  img.name || 'fotka.jpg',
+                  img.mimeType || 'image/jpeg'
+                )
+              );
+            } catch (err) {
+              console.warn('Shared image could not be stored:', err);
+            }
+          }
           const title = (action.title ?? '').trim();
           const content = (action.text ?? '').trim();
           if (!title && !content && sharedAttachments.length === 0) continue;
@@ -1142,6 +1180,7 @@
   async function handlePermanentDelete(id: string) {
     const target = notes.find((n) => n.id === id);
     if (!target) return;
+    void discardAttachmentFiles(target.attachments ?? []);
 
     if (vaultMeta.mode === 'synced' && masterKey) {
       // Wipe all content & attachments and push a tiny encrypted tombstone so server & other devices purge it too
@@ -1179,6 +1218,7 @@
   async function handleEmptyTrash() {
     const toPurge = trashedNotes;
     if (toPurge.length === 0) return;
+    void discardAttachmentFiles(toPurge.flatMap((n) => n.attachments ?? []));
 
     if (vaultMeta.mode === 'synced' && masterKey) {
       const now = Date.now();

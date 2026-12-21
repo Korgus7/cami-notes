@@ -278,7 +278,11 @@ export async function decryptNote(
     attachments: Array.isArray(parsed.attachments)
       ? parsed.attachments.filter(
           (a): a is NonNullable<NoteCipherPayload['attachments']>[number] =>
-            Boolean(a && typeof a.id === 'string' && typeof a.dataUrl === 'string')
+            Boolean(
+              a &&
+                typeof a.id === 'string' &&
+                (typeof a.dataUrl === 'string' || typeof a.blobId === 'string')
+            )
         )
       : [],
     reminder_at: typeof parsed.reminder_at === 'number' ? parsed.reminder_at : null,

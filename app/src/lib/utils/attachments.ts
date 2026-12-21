@@ -1,8 +1,12 @@
 import type { NoteAttachment } from '$lib/types';
-import { generateUuid } from '$lib/storage/notesDb';
+import { resolveAttachmentUrl, storeNewAttachmentFile } from '$lib/utils/attachmentFiles.svelte';
 
-const MAX_SINGLE_FILE_BYTES = 3 * 1024 * 1024; // 3 MB per file (safe for PHP sync + E2EE)
-const MAX_NOTE_TOTAL_BYTES = 6 * 1024 * 1024; // 6 MB total attachments per note
+// Files are stored outside the note in 4 MB encrypted chunks, so the server only ever
+// receives small pieces; these limits are what one note may carry.
+const MAX_SINGLE_FILE_BYTES = 20 * 1024 * 1024; // 20 MB per file
+const MAX_NOTE_TOTAL_BYTES = 100 * 1024 * 1024; // 100 MB of attachments per note
+const MAX_SINGLE_FILE_LABEL = '20 MB';
+const MAX_NOTE_TOTAL_LABEL = '100 MB';
 const IMAGE_MAX_DIMENSION = 1400;
 const IMAGE_JPEG_QUALITY = 0.82;
 
@@ -23,42 +27,24 @@ export function formatFileSize(bytes: number): string {
   return `${(kb / 1024).toFixed(1)} MB`;
 }
 
-function readFileAsDataUrl(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result ?? ''));
-    reader.onerror = () => reject(new Error('Nepodarilo sa načítať súbor.'));
-    reader.readAsDataURL(file);
-  });
-}
-
-function estimateDataUrlBytes(dataUrl: string): number {
-  const comma = dataUrl.indexOf(',');
-  const b64Len = comma >= 0 ? dataUrl.length - comma - 1 : dataUrl.length;
-  return Math.floor((b64Len * 3) / 4);
-}
-
 /**
  * Resizes and compresses large photos via Canvas so phone camera shots (5-12 MB)
  * become crisp ~150-300 KB JPEGs that encrypt & sync quickly.
  */
 async function compressImageIfNeeded(
   file: File
-): Promise<{ dataUrl: string; mimeType: string; size: number; name: string }> {
+): Promise<{ blob: Blob; mimeType: string; name: string }> {
+  const original = {
+    blob: file as Blob,
+    mimeType: file.type || 'application/octet-stream',
+    name: file.name || 'obrazok.png'
+  };
   const isCompressible =
     file.type.startsWith('image/') &&
     file.type !== 'image/gif' &&
     file.type !== 'image/svg+xml';
 
-  if (!isCompressible || file.size <= 220 * 1024) {
-    const dataUrl = await readFileAsDataUrl(file);
-    return {
-      dataUrl,
-      mimeType: file.type || 'application/octet-stream',
-      size: file.size,
-      name: file.name || 'obrazok.png'
-    };
-  }
+  if (!isCompressible || file.size <= 220 * 1024) return original;
 
   try {
     const objectUrl = URL.createObjectURL(file);
@@ -82,16 +68,15 @@ async function compressImageIfNeeded(
       if (!ctx) throw new Error('Canvas unavailable');
 
       ctx.drawImage(img, 0, 0, targetW, targetH);
-      const compressedUrl = canvas.toDataURL('image/jpeg', IMAGE_JPEG_QUALITY);
-      const compressedSize = estimateDataUrlBytes(compressedUrl);
+      const compressed = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, 'image/jpeg', IMAGE_JPEG_QUALITY)
+      );
 
-      if (compressedSize < file.size) {
-        const cleanName = (file.name || 'fotka.jpg').replace(/\.[^.]+$/, '') + '.jpg';
+      if (compressed && compressed.size < file.size) {
         return {
-          dataUrl: compressedUrl,
+          blob: compressed,
           mimeType: 'image/jpeg',
-          size: compressedSize,
-          name: cleanName
+          name: (file.name || 'fotka.jpg').replace(/\.[^.]+$/, '') + '.jpg'
         };
       }
     } finally {
@@ -101,13 +86,7 @@ async function compressImageIfNeeded(
     // Fallback to original file if canvas decode fails (e.g. unsupported format)
   }
 
-  const fallbackUrl = await readFileAsDataUrl(file);
-  return {
-    dataUrl: fallbackUrl,
-    mimeType: file.type || 'application/octet-stream',
-    size: file.size,
-    name: file.name || 'subor'
-  };
+  return { ...original, name: file.name || 'subor' };
 }
 
 export async function processFilesToAttachments(
@@ -125,35 +104,27 @@ export async function processFilesToAttachments(
       const processed = file.type.startsWith('image/')
         ? await compressImageIfNeeded(file)
         : {
-            dataUrl: await readFileAsDataUrl(file),
+            blob: file as Blob,
             mimeType: file.type || 'application/octet-stream',
-            size: file.size,
             name: file.name || 'subor'
           };
 
-      if (processed.size > MAX_SINGLE_FILE_BYTES) {
+      if (processed.blob.size > MAX_SINGLE_FILE_BYTES) {
         errors.push(
-          `„${processed.name}“ je príliš veľký (${formatFileSize(processed.size)}). Limit na súbor je 3 MB.`
+          `„${processed.name}“ je príliš veľký (${formatFileSize(processed.blob.size)}). Limit na súbor je ${MAX_SINGLE_FILE_LABEL}.`
         );
         continue;
       }
 
-      if (currentTotal + processed.size > MAX_NOTE_TOTAL_BYTES) {
+      if (currentTotal + processed.blob.size > MAX_NOTE_TOTAL_BYTES) {
         errors.push(
-          `„${processed.name}“ presahuje celkový limit príloh v jednej poznámke (6 MB).`
+          `„${processed.name}“ presahuje celkový limit príloh v jednej poznámke (${MAX_NOTE_TOTAL_LABEL}).`
         );
         continue;
       }
 
-      currentTotal += processed.size;
-      added.push({
-        id: generateUuid(),
-        name: processed.name,
-        mimeType: processed.mimeType,
-        size: processed.size,
-        dataUrl: processed.dataUrl,
-        created_at: Date.now()
-      });
+      currentTotal += processed.blob.size;
+      added.push(await storeNewAttachmentFile(processed.blob, processed.name, processed.mimeType));
     } catch (err) {
       errors.push(
         `Nepodarilo sa pridať „${file.name || 'súbor'}“: ${err instanceof Error ? err.message : 'chyba'}`
@@ -175,12 +146,14 @@ export async function createAudioAttachment(
   }
   if (blob.size > MAX_SINGLE_FILE_BYTES) {
     throw new Error(
-      `Hlasová poznámka je príliš veľká (${formatFileSize(blob.size)}). Limit je 3 MB.`
+      `Hlasová poznámka je príliš veľká (${formatFileSize(blob.size)}). Limit je ${MAX_SINGLE_FILE_LABEL}.`
     );
   }
   const currentTotal = existingAttachments.reduce((sum, a) => sum + a.size, 0);
   if (currentTotal + blob.size > MAX_NOTE_TOTAL_BYTES) {
-    throw new Error('Hlasová poznámka presahuje celkový limit príloh v jednej poznámke (6 MB).');
+    throw new Error(
+      `Hlasová poznámka presahuje celkový limit príloh v jednej poznámke (${MAX_NOTE_TOTAL_LABEL}).`
+    );
   }
 
   const cleanMime = (mimeType || blob.type || 'audio/webm').split(';')[0].trim();
@@ -194,21 +167,24 @@ export async function createAudioAttachment(
   const m = Math.floor(durationSec / 60);
   const s = durationSec % 60;
   const durLabel = `${m}:${s < 10 ? '0' : ''}${s}`;
-  const dataUrl = await readFileAsDataUrl(blob);
 
-  return {
-    id: generateUuid(),
-    name: `Hlasová poznámka ${durLabel}.${ext}`,
-    mimeType: cleanMime,
-    size: blob.size,
-    dataUrl,
-    created_at: Date.now()
-  };
+  return storeNewAttachmentFile(blob, `Hlasová poznámka ${durLabel}.${ext}`, cleanMime);
 }
 
-export function downloadAttachment(att: NoteAttachment): void {
+/** Creates an attachment from a data URL (photos shared into the app on Android). */
+export async function attachmentFromDataUrl(
+  dataUrl: string,
+  name: string,
+  mimeType: string
+): Promise<NoteAttachment> {
+  const blob = await (await fetch(dataUrl)).blob();
+  return storeNewAttachmentFile(blob, name, mimeType || blob.type || 'application/octet-stream');
+}
+
+export async function downloadAttachment(att: NoteAttachment): Promise<void> {
+  const href = await resolveAttachmentUrl(att);
   const a = document.createElement('a');
-  a.href = att.dataUrl;
+  a.href = href;
   a.download = att.name;
   document.body.appendChild(a);
   a.click();

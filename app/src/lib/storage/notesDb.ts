@@ -2,15 +2,16 @@ import type { EncryptedNoteRecord, Note } from '$lib/types';
 import { decryptNote, encryptNote } from '$lib/crypto/e2ee';
 
 const DB_NAME = 'cami_notes_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const PLAIN_STORE = 'notes';
 const ENCRYPTED_STORE = 'encrypted_notes';
+export const BLOB_CHUNK_STORE = 'blob_chunks';
 const FALLBACK_PLAIN_KEY = 'cami_notes_fallback_v1';
 const FALLBACK_ENC_KEY = 'cami_notes_enc_fallback_v1';
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 
-function openDb(): Promise<IDBDatabase | null> {
+export function openDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') {
     return Promise.resolve(null);
   }
@@ -30,6 +31,11 @@ function openDb(): Promise<IDBDatabase | null> {
             const encStore = db.createObjectStore(ENCRYPTED_STORE, { keyPath: 'id' });
             encStore.createIndex('updated_at', 'updated_at', { unique: false });
             encStore.createIndex('dirty', 'dirty', { unique: false });
+          }
+          if (!db.objectStoreNames.contains(BLOB_CHUNK_STORE)) {
+            const blobStore = db.createObjectStore(BLOB_CHUNK_STORE, { keyPath: 'key' });
+            blobStore.createIndex('blobId', 'blobId', { unique: false });
+            blobStore.createIndex('pending', 'pending', { unique: false });
           }
         };
 
@@ -130,7 +136,10 @@ function sanitizeNote(note: Note): Note {
           name: a.name,
           mimeType: a.mimeType,
           size: a.size,
-          dataUrl: a.dataUrl,
+          ...(typeof a.dataUrl === 'string' ? { dataUrl: a.dataUrl } : {}),
+          ...(typeof a.blobId === 'string'
+            ? { blobId: a.blobId, chunks: typeof a.chunks === 'number' ? a.chunks : undefined }
+            : {}),
           created_at: a.created_at
         }))
       : [],

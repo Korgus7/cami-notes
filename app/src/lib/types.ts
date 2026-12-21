@@ -9,7 +9,12 @@ export interface NoteAttachment {
   name: string;
   mimeType: string;
   size: number;
-  dataUrl: string;
+  /** Older attachments: whole file embedded in the note as a data URL. */
+  dataUrl?: string;
+  /** Newer attachments: file stored separately in 4 MB chunks (local IndexedDB + sync blob.php). */
+  blobId?: string;
+  /** Number of chunks of the stored file (with blobId). */
+  chunks?: number;
   created_at: number;
 }
 
